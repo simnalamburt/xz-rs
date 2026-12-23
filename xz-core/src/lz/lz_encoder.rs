@@ -129,7 +129,7 @@ impl lzma_lz_encoder {
     ) -> lzma_ret {
         match *self {
             Self::Lzma1(coder) => {
-                crate::lzma::lzma_encoder::lzma_encode(&mut *coder, mf, out, out_pos, out_size)
+                crate::lzma::lzma_encoder::lzma_encode(coder, mf, out, out_pos, out_size)
             }
             Self::Lzma2(coder) => {
                 crate::lzma::lzma2_encoder::lzma2_encode(&mut *coder, mf, out, out_pos, out_size)
@@ -173,7 +173,7 @@ impl lzma_lz_encoder {
     ) -> Option<lzma_ret> {
         match *self {
             Self::Lzma1(coder) => Some(crate::lzma::lzma_encoder::lzma_lzma_set_out_limit(
-                &mut *coder,
+                coder,
                 uncomp_size,
                 out_limit,
             )),

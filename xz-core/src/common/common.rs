@@ -231,6 +231,9 @@ pub unsafe fn lzma_code(strm: &mut lzma_stream, action: lzma_action) -> lzma_ret
             ret = LZMA_OK;
         }
         12 => {
+            if let Some(seek_pos) = (*(*strm).internal).next.seek_pos() {
+                (*strm).seek_pos = seek_pos;
+            }
             (*(*strm).internal).allow_buf_error = false;
             if (*(*strm).internal).sequence == ISEQ_FINISH {
                 (*(*strm).internal).sequence = ISEQ_RUN;

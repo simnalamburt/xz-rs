@@ -31,7 +31,10 @@ pub struct lzma_lzma1_decoder {
     pub uncompressed_size: lzma_vli,
     pub allow_eopm: bool,
     pub sequence: lzma_decoder_seq,
-    pub probs: *mut probability,
+    /// Where in this struct the probabilities of the symbol being decoded are,
+    /// in bytes. C keeps the pointer; one saved here would not survive the
+    /// `&mut` of the next call.
+    pub probs_offset: usize,
     pub symbol: u32,
     pub limit: u32,
     pub offset: u32,
@@ -1623,7 +1626,8 @@ pub(crate) unsafe fn lzma_decode(
     let mut rep2: u32 = coder.rep2;
     let mut rep3: u32 = coder.rep3;
     let pos_mask: u32 = coder.pos_mask;
-    let mut probs: *mut probability = coder.probs;
+    let coder_base: *mut u8 = (coder as *mut lzma_lzma1_decoder).cast();
+    let mut probs: *mut probability = coder_base.add(coder.probs_offset).cast();
     let mut symbol: u32 = coder.symbol;
     let mut limit: u32 = coder.limit;
     let mut offset: u32 = coder.offset;
@@ -2890,7 +2894,7 @@ pub(crate) unsafe fn lzma_decode(
     coder.rep1 = rep1;
     coder.rep2 = rep2;
     coder.rep3 = rep3;
-    coder.probs = probs;
+    coder.probs_offset = probs.cast::<u8>().offset_from(coder_base) as usize;
     coder.symbol = symbol;
     coder.limit = limit;
     coder.offset = offset;
@@ -3028,7 +3032,7 @@ pub(crate) unsafe fn lzma_decoder_reset(coder: &mut lzma_lzma1_decoder, opt: *co
         bt_i_6 += 1;
     }
     coder.sequence = SEQ_IS_MATCH;
-    coder.probs = core::ptr::null_mut();
+    coder.probs_offset = 0;
     coder.symbol = 0;
     coder.limit = 0;
     coder.offset = 0;

@@ -20,7 +20,7 @@ pub struct lzma_file_info_coder {
     pub stream_padding: lzma_vli,
     pub combined_index: *mut lzma_index,
     pub dest_index: *mut *mut lzma_index,
-    pub external_seek_pos: *mut u64,
+    pub external_seek_pos: u64,
     pub memlimit: u64,
     pub first_header_flags: lzma_stream_flags,
     pub header_flags: lzma_stream_flags,
@@ -70,7 +70,7 @@ unsafe fn seek_to_pos(
         *in_pos = (*in_pos).wrapping_add(target_pos.wrapping_sub((*coder).file_cur_pos) as size_t);
         external_seek_needed = false;
     } else {
-        *(*coder).external_seek_pos = target_pos;
+        (*coder).external_seek_pos = target_pos;
         external_seek_needed = true;
         *in_pos = in_size;
     }
@@ -466,7 +466,6 @@ unsafe fn file_info_decoder_end(
 unsafe fn lzma_file_info_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    seek_pos: *mut u64,
     dest_index: NonNull<*mut lzma_index>,
     memlimit: u64,
     file_size: u64,
@@ -476,7 +475,6 @@ unsafe fn lzma_file_info_decoder_init(
             unsafe fn(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
-                *mut u64,
                 NonNull<*mut lzma_index>,
                 u64,
                 u64,
@@ -488,7 +486,6 @@ unsafe fn lzma_file_info_decoder_init(
             as unsafe fn(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
-                *mut u64,
                 NonNull<*mut lzma_index>,
                 u64,
                 u64,
@@ -502,7 +499,6 @@ unsafe fn lzma_file_info_decoder_init(
             unsafe fn(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
-                *mut u64,
                 NonNull<*mut lzma_index>,
                 u64,
                 u64,
@@ -514,7 +510,6 @@ unsafe fn lzma_file_info_decoder_init(
             as unsafe fn(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
-                *mut u64,
                 NonNull<*mut lzma_index>,
                 u64,
                 u64,
@@ -549,13 +544,16 @@ unsafe fn lzma_file_info_decoder_init(
     (*coder).combined_index = core::ptr::null_mut();
     (*coder).stream_padding = 0;
     (*coder).dest_index = dest_index.as_ptr();
-    (*coder).external_seek_pos = seek_pos;
+    (*coder).external_seek_pos = 0;
     (*coder).memlimit = if 1 > memlimit { 1 } else { memlimit };
     (*coder).temp_pos = 0;
     (*coder).temp_size = LZMA_STREAM_HEADER_SIZE as size_t;
     LZMA_OK
 }
 impl NextCoder for lzma_file_info_coder {
+    fn seek_pos(&self) -> Option<u64> {
+        Some(self.external_seek_pos)
+    }
     unsafe fn code(
         &mut self,
         allocator: *const lzma_allocator,
@@ -603,7 +601,6 @@ pub unsafe fn lzma_file_info_decoder(
     let ret__0: lzma_ret = lzma_file_info_decoder_init(
         ::core::ptr::addr_of_mut!((*(*strm).internal).next),
         crate::common::common::lzma_stream_allocator(strm),
-        ::core::ptr::addr_of_mut!((*strm).seek_pos),
         dest_index,
         memlimit,
         file_size,

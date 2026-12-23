@@ -857,8 +857,11 @@ pub unsafe fn lzma_lzma_encode(
     }
     finish_lzma_stream(coder, out, out_pos, out_size)
 }
+/// `coder` is a pointer because the state points into itself: `rc.probs` keeps
+/// the addresses of its probabilities while symbols wait for output space, and a
+/// new `&mut` on the next call would invalidate them.
 pub(crate) unsafe fn lzma_encode(
-    coder: &mut lzma_lzma1_encoder,
+    coder: *mut lzma_lzma1_encoder,
     mf: *mut lzma_mf,
     out: *mut u8,
     out_pos: *mut size_t,
@@ -867,26 +870,19 @@ pub(crate) unsafe fn lzma_encode(
     if (*mf).action == LZMA_SYNC_FLUSH {
         return LZMA_OPTIONS_ERROR;
     }
-    lzma_lzma_encode(
-        coder as *mut lzma_lzma1_encoder,
-        mf,
-        out,
-        out_pos,
-        out_size,
-        UINT32_MAX,
-    )
+    lzma_lzma_encode(coder, mf, out, out_pos, out_size, UINT32_MAX)
 }
 pub(crate) unsafe fn lzma_lzma_set_out_limit(
-    coder: &mut lzma_lzma1_encoder,
+    coder: *mut lzma_lzma1_encoder,
     uncomp_size: *mut u64,
     out_limit: u64,
 ) -> lzma_ret {
     if out_limit < 6 {
         return LZMA_BUF_ERROR;
     }
-    coder.out_limit = out_limit;
-    coder.uncomp_size_ptr = uncomp_size;
-    coder.use_eopm = false;
+    (*coder).out_limit = out_limit;
+    (*coder).uncomp_size_ptr = uncomp_size;
+    (*coder).use_eopm = false;
     LZMA_OK
 }
 fn is_options_valid(options: *const lzma_options_lzma) -> bool {

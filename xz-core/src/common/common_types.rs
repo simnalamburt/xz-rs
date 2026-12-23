@@ -71,6 +71,13 @@ pub trait NextCoder {
     ) -> Option<lzma_ret> {
         None
     }
+    /// The file position to continue from after `code` returned
+    /// `LZMA_SEEK_NEEDED`. C has no slot for this: its file_info decoder stores
+    /// the position in the application's `lzma_stream` through a saved pointer,
+    /// which `lzma_code` holds by `&mut` here.
+    fn seek_pos(&self) -> Option<u64> {
+        None
+    }
 }
 
 pub type lzma_next_coder = lzma_next_coder_s;
@@ -151,6 +158,9 @@ impl lzma_next_coder_s {
             Some(mut p) => p.as_mut().update(allocator, filters, reversed_filters),
             None => LZMA_PROG_ERROR,
         }
+    }
+    pub fn seek_pos(&self) -> Option<u64> {
+        unsafe { self.coder?.as_ref() }.seek_pos()
     }
     pub unsafe fn set_out_limit(
         &mut self,
