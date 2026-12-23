@@ -20,7 +20,7 @@ pub type lzma_reserved_enum = __enum_ty;
 pub type lzma_mode = __enum_ty;
 pub type lzma_match_finder = __enum_ty;
 pub type lzma_lzma_state = c_uint;
-pub type lzma_delta_type = c_uint;
+pub type lzma_delta_type = __enum_ty;
 pub type probability = u16;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -236,7 +236,7 @@ pub const COMPRESSED_SIZE_MAX: c_ulonglong = (LZMA_VLI_MAX
     .wrapping_sub(LZMA_CHECK_SIZE_MAX as u64))
     & !3u64;
 pub type worker_state = c_uint;
-pub type lzma_index_iter_mode = c_uint;
+pub type lzma_index_iter_mode = __enum_ty;
 pub const THR_IDLE: worker_state = 0;
 pub const THR_RUN: worker_state = 1;
 pub const LZMA_INDEX_ITER_ANY: lzma_index_iter_mode = 0;

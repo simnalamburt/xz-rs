@@ -339,10 +339,15 @@ fn api_constant_types_match_c_backend() {
         LZMA_BLOCK_HEADER_SIZE_MAX,
     );
 
+    // C enums are signed on MSVC. liblzma-sys follows that for its other enums, but declares this
+    // one as c_uint on every target, so compare with the type of another enum there.
+    #[cfg(not(target_env = "msvc"))]
     assert_same_type(
         liblzma_sys::lzma_delta_type_LZMA_DELTA_TYPE_BYTE,
         xz_sys::LZMA_DELTA_TYPE_BYTE,
     );
+    #[cfg(target_env = "msvc")]
+    assert_same_type(liblzma_sys::LZMA_OK, xz_sys::LZMA_DELTA_TYPE_BYTE);
 }
 
 #[test]

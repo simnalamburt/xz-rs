@@ -803,6 +803,9 @@ fn test_lzma_index_iter_next() {
         for i in (LZMA_INDEX_ITER_NONEMPTY_BLOCK + 1)..100 {
             assert_ne!(lzma_index_iter_next(&mut iter, i), 0);
         }
+        // C compares the mode as unsigned, so this is out of range even where enums are signed.
+        let below_first = LZMA_INDEX_ITER_ANY.wrapping_sub(1);
+        assert_ne!(lzma_index_iter_next(&mut iter, below_first), 0);
 
         // Test iterating over Blocks
         assert_eq!(
