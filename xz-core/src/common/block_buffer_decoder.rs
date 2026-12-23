@@ -1,4 +1,5 @@
 use crate::types::*;
+use core::ptr::NonNull;
 pub unsafe fn lzma_block_buffer_decode(
     block: &mut lzma_block,
     allocator: *const lzma_allocator,
@@ -19,8 +20,11 @@ pub unsafe fn lzma_block_buffer_decode(
         return LZMA_PROG_ERROR;
     }
     let mut block_decoder: lzma_next_coder = LZMA_NEXT_CODER_INIT;
-    let mut ret: lzma_ret =
-        lzma_block_decoder_init(::core::ptr::addr_of_mut!(block_decoder), allocator, block);
+    let mut ret: lzma_ret = lzma_block_decoder_init(
+        ::core::ptr::addr_of_mut!(block_decoder),
+        allocator,
+        NonNull::from(&mut *block),
+    );
     if ret == LZMA_OK {
         let in_start: size_t = *in_pos;
         let out_start: size_t = *out_pos;

@@ -1,5 +1,6 @@
 use crate::types::*;
 use core::mem::MaybeUninit;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_stream_coder {
@@ -146,7 +147,7 @@ unsafe fn stream_decode(
                         lzma_block_decoder_init(
                             ::core::ptr::addr_of_mut!(coder.block_decoder),
                             allocator,
-                            &mut coder.block_options,
+                            NonNull::new_unchecked(::core::ptr::addr_of_mut!(coder.block_options)),
                         )
                     }
                 };
@@ -266,8 +267,8 @@ unsafe fn stream_decode(
 }
 unsafe fn stream_decoder_end(coder: &mut lzma_stream_coder, allocator: *const lzma_allocator) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.block_decoder), allocator);
-    if !coder.index_hash.is_null() {
-        lzma_index_hash_end(&mut *coder.index_hash, allocator);
+    if let Some(index_hash) = NonNull::new(coder.index_hash) {
+        lzma_index_hash_end(index_hash, allocator);
     }
 }
 unsafe fn stream_decoder_get_check(coder: &lzma_stream_coder) -> lzma_check {

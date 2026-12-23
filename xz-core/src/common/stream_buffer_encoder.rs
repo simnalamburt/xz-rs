@@ -1,6 +1,7 @@
 use crate::common::block_buffer_encoder::{lzma_block_buffer_bound, lzma_block_buffer_encode};
 use crate::common::index_encoder::lzma_index_buffer_encode;
 use crate::types::*;
+use core::ptr::NonNull;
 pub const INDEX_BOUND: u32 = 1 + 1 + 2 * LZMA_VLI_BYTES_MAX + 4 + 3 & !(3);
 pub const HEADERS_BOUND: u32 = 2 * LZMA_STREAM_HEADER_SIZE + INDEX_BOUND;
 pub fn lzma_stream_buffer_bound(uncompressed_size: size_t) -> size_t {
@@ -130,7 +131,7 @@ pub unsafe fn lzma_stream_buffer_encode(
         ret = lzma_index_buffer_encode(&*i, out, ::core::ptr::addr_of_mut!(out_pos), out_size);
         stream_flags.backward_size = lzma_index_size(c_ref(i));
     }
-    lzma_index_end(&mut *i, allocator);
+    lzma_index_end(NonNull::new_unchecked(i), allocator);
     if ret != LZMA_OK {
         return ret;
     }

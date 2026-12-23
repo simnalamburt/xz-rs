@@ -117,10 +117,12 @@ pub(crate) mod sys {
         unsafe { xz_sys::lzma_index_uncompressed_size(i) }
     }
 
-    /// The crate calls this with a reference. This backend takes a pointer, so
-    /// the adapter takes it from the reference.
-    pub(crate) unsafe fn lzma_index_end(i: &mut lzma_index, allocator: *const lzma_allocator) {
-        unsafe { xz_sys::lzma_index_end(i, allocator) }
+    /// xz-core takes a non-null pointer; this backend takes a nullable one.
+    pub(crate) unsafe fn lzma_index_end(
+        i: std::ptr::NonNull<lzma_index>,
+        allocator: *const lzma_allocator,
+    ) {
+        unsafe { xz_sys::lzma_index_end(i.as_ptr(), allocator) }
     }
 
     /// The crate calls this with a reference and a twelve-byte footer. This
@@ -191,10 +193,12 @@ pub(crate) mod sys {
         unsafe { liblzma_sys::lzma_index_uncompressed_size(i) }
     }
 
-    /// The crate calls this with a reference. This backend takes a pointer, so
-    /// the adapter takes it from the reference.
-    pub(crate) unsafe fn lzma_index_end(i: &mut lzma_index, allocator: *const lzma_allocator) {
-        unsafe { liblzma_sys::lzma_index_end(i, allocator) }
+    /// xz-core takes a non-null pointer; this backend takes a nullable one.
+    pub(crate) unsafe fn lzma_index_end(
+        i: std::ptr::NonNull<lzma_index>,
+        allocator: *const lzma_allocator,
+    ) {
+        unsafe { liblzma_sys::lzma_index_end(i.as_ptr(), allocator) }
     }
 
     /// The crate calls this with a reference and a twelve-byte footer. This
@@ -351,7 +355,7 @@ pub fn uncompressed_size<R: Read + Seek>(mut source: R) -> io::Result<u64> {
 
         let uncompressed_size = sys::lzma_index_uncompressed_size(i.as_ref().unwrap());
 
-        sys::lzma_index_end(i.as_mut().unwrap(), std::ptr::null());
+        sys::lzma_index_end(std::ptr::NonNull::new(i).unwrap(), std::ptr::null());
 
         uncompressed_size
     };

@@ -1,4 +1,5 @@
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_index_hash_s {
@@ -73,11 +74,12 @@ pub unsafe fn lzma_index_hash_init(
     );
     index_hash
 }
+/// Takes ownership of `index_hash` and frees it.
 pub unsafe fn lzma_index_hash_end(
-    index_hash: &mut lzma_index_hash,
+    index_hash: NonNull<lzma_index_hash>,
     allocator: *const lzma_allocator,
 ) {
-    crate::alloc::internal_free(index_hash as *mut lzma_index_hash, allocator);
+    crate::alloc::internal_free(index_hash.as_ptr(), allocator);
 }
 pub fn lzma_index_hash_size(index_hash: &lzma_index_hash) -> lzma_vli {
     index_size(index_hash.blocks.count, index_hash.blocks.index_list_size)

@@ -1,4 +1,5 @@
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_index_s {
@@ -262,13 +263,15 @@ pub unsafe fn lzma_index_init(allocator: *const lzma_allocator) -> *mut lzma_ind
     );
     i
 }
-pub unsafe fn lzma_index_end(i: &mut lzma_index, allocator: *const lzma_allocator) {
+/// Takes ownership of `i` and frees it.
+pub unsafe fn lzma_index_end(i: NonNull<lzma_index>, allocator: *const lzma_allocator) {
+    let i: *mut lzma_index = i.as_ptr();
     index_tree_end(
-        ::core::ptr::addr_of_mut!(i.streams),
+        ::core::ptr::addr_of_mut!((*i).streams),
         allocator,
         index_stream_end as unsafe fn(*mut c_void, *const lzma_allocator) -> (),
     );
-    crate::alloc::internal_free(i as *mut lzma_index, allocator);
+    crate::alloc::internal_free(i, allocator);
 }
 pub fn lzma_index_prealloc(i: &mut lzma_index, mut records: lzma_vli) {
     if records > PREALLOC_MAX as lzma_vli {
@@ -538,7 +541,7 @@ mod tests {
             let ret = lzma_index_append(c_mut(index), allocator, UNPADDED_SIZE_MIN, 0);
             assert_eq!(ret, LZMA_OK);
 
-            lzma_index_end(c_mut(index), allocator);
+            lzma_index_end(NonNull::new_unchecked(index), allocator);
         }
     }
 }
@@ -557,11 +560,14 @@ unsafe fn index_cat_helper(info: *const index_cat_info, this: *mut index_stream)
         index_cat_helper(info, right);
     }
 }
+/// Takes ownership of `src` and frees it, unless it returns an error.
 pub unsafe fn lzma_index_cat(
     dest: &mut lzma_index,
-    src: &mut lzma_index,
+    src: NonNull<lzma_index>,
     allocator: *const lzma_allocator,
 ) -> lzma_ret {
+    let src_ptr: *mut lzma_index = src.as_ptr();
+    let src: &lzma_index = &*src_ptr;
     let dest_file_size: lzma_vli = lzma_index_file_size(dest);
     if dest_file_size.wrapping_add(lzma_index_file_size(src)) > LZMA_VLI_MAX
         || dest.uncompressed_size.wrapping_add(src.uncompressed_size) > LZMA_VLI_MAX
@@ -617,7 +623,7 @@ pub unsafe fn lzma_index_cat(
     dest.record_count += src.record_count;
     dest.index_list_size += src.index_list_size;
     dest.checks |= src.checks;
-    crate::alloc::internal_free(src as *mut lzma_index, allocator);
+    crate::alloc::internal_free(src_ptr, allocator);
     LZMA_OK
 }
 unsafe fn index_dup_stream(
@@ -690,7 +696,7 @@ pub unsafe fn lzma_index_dup(
     loop {
         let deststream: *mut index_stream = index_dup_stream(srcstream, allocator);
         if deststream.is_null() {
-            lzma_index_end(&mut *dest, allocator);
+            lzma_index_end(NonNull::new_unchecked(dest), allocator);
             return core::ptr::null_mut();
         }
         index_tree_append(

@@ -1,5 +1,6 @@
 use crate::types::*;
 use core::mem::MaybeUninit;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_stream_coder {
@@ -39,7 +40,7 @@ unsafe fn block_encoder_init(
     lzma_block_encoder_init(
         ::core::ptr::addr_of_mut!((*coder).block_encoder),
         allocator,
-        &mut (*coder).block_options,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*coder).block_options)),
     )
 }
 unsafe fn stream_encode(
@@ -97,7 +98,7 @@ unsafe fn stream_encode(
                     let ret_: lzma_ret = lzma_index_encoder_init(
                         ::core::ptr::addr_of_mut!(coder.index_encoder),
                         allocator,
-                        &*coder.index,
+                        NonNull::new_unchecked(coder.index),
                     );
                     if ret_ != LZMA_OK {
                         return ret_;
@@ -185,8 +186,8 @@ unsafe fn stream_encode(
 unsafe fn stream_encoder_end(coder: &mut lzma_stream_coder, allocator: *const lzma_allocator) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.block_encoder), allocator);
     lzma_next_end(::core::ptr::addr_of_mut!(coder.index_encoder), allocator);
-    if !coder.index.is_null() {
-        lzma_index_end(&mut *coder.index, allocator);
+    if let Some(index) = NonNull::new(coder.index) {
+        lzma_index_end(index, allocator);
     }
     lzma_filters_free(
         ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter,
@@ -320,8 +321,8 @@ unsafe fn stream_encoder_init(
     (*coder).sequence = SEQ_STREAM_HEADER;
     (*coder).block_options.version = 0;
     (*coder).block_options.check = check;
-    if !(*coder).index.is_null() {
-        lzma_index_end(&mut *(*coder).index, allocator);
+    if let Some(index) = NonNull::new((*coder).index) {
+        lzma_index_end(index, allocator);
     }
     (*coder).index = lzma_index_init(allocator);
     if (*coder).index.is_null() {

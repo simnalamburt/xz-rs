@@ -2,6 +2,7 @@ use crate::common::block_buffer_encoder::{lzma_block_buffer_bound64, lzma_block_
 use crate::common::filter_encoder::lzma_mt_block_size;
 use crate::common::outqueue::lzma_outq_memusage;
 use crate::types::*;
+use core::ptr::NonNull;
 type worker_thread = worker_thread_s;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -151,7 +152,7 @@ unsafe fn worker_encode(
     ret = lzma_block_encoder_init(
         ::core::ptr::addr_of_mut!((*thr).block_encoder),
         worker_allocator(thr),
-        &mut (*thr).block_options,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*thr).block_options)),
     );
     if ret != LZMA_OK {
         worker_error(thr, ret);
@@ -834,7 +835,7 @@ unsafe fn stream_encode_mt_blocks(
     let ret_: lzma_ret = lzma_index_encoder_init(
         ::core::ptr::addr_of_mut!((*coder).index_encoder),
         allocator,
-        &*(*coder).index,
+        NonNull::new_unchecked((*coder).index),
     );
     if ret_ != LZMA_OK {
         return ret_;
@@ -952,8 +953,8 @@ unsafe fn stream_encoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const
         allocator,
     );
     lzma_next_end(::core::ptr::addr_of_mut!(coder.index_encoder), allocator);
-    if !coder.index.is_null() {
-        lzma_index_end(&mut *coder.index, allocator);
+    if let Some(index) = NonNull::new(coder.index) {
+        lzma_index_end(index, allocator);
     }
     mythread_cond_destroy(::core::ptr::addr_of_mut!(coder.cond));
     mythread_mutex_destroy(::core::ptr::addr_of_mut!(coder.mutex));
@@ -1294,8 +1295,8 @@ unsafe fn stream_encoder_mt_init(
     if ret__2 != LZMA_OK {
         return ret__2;
     }
-    if !(*coder).index.is_null() {
-        lzma_index_end(&mut *(*coder).index, allocator);
+    if let Some(index) = NonNull::new((*coder).index) {
+        lzma_index_end(index, allocator);
     }
     (*coder).index = lzma_index_init(allocator);
     if (*coder).index.is_null() {

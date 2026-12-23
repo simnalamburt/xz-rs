@@ -26,6 +26,7 @@ use std::os::raw::{c_char, c_int, c_uchar, c_uint, c_void};
 type wasm_size_t = usize;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 use self::wasm_size_t as size_t;
+use core::ptr::NonNull;
 
 /************************
  * Canonical type aliases
@@ -979,10 +980,10 @@ pub unsafe extern "C" fn lzma_index_uncompressed_size(i: *const lzma_index) -> l
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_index_end(i: *mut lzma_index, allocator: *const lzma_allocator) {
     // C is a no-op on NULL.
-    if i.is_null() {
+    let Some(i) = NonNull::new(i) else {
         return;
-    }
-    xz_core::common::index::lzma_index_end(c_mut(i.cast()), normalize_c_allocator(allocator).cast())
+    };
+    xz_core::common::index::lzma_index_end(i.cast(), normalize_c_allocator(allocator).cast())
 }
 
 /* `lzma/block.h` */
@@ -1067,10 +1068,10 @@ pub unsafe extern "C" fn lzma_block_encoder(
     };
     // C's lzma_block_encoder_init returns LZMA_PROG_ERROR for a NULL block, after
     // lzma_next_strm_init has already initialised the stream.
-    if block.is_null() {
+    let Some(block) = NonNull::new(block) else {
         return strm_init_failed(strm);
-    }
-    xz_core::common::block_encoder::lzma_block_encoder(strm, c_mut(block.cast()))
+    };
+    xz_core::common::block_encoder::lzma_block_encoder(strm, block.cast())
 }
 
 #[unsafe(no_mangle)]
@@ -1084,10 +1085,10 @@ pub unsafe extern "C" fn lzma_block_decoder(
     // C's lzma_block_decoder_init validates through lzma_block_unpadded_size, which
     // answers 0 for a NULL block, so a NULL block is LZMA_PROG_ERROR. It runs after
     // lzma_next_strm_init has already initialised the stream.
-    if block.is_null() {
+    let Some(block) = NonNull::new(block) else {
         return strm_init_failed(strm);
-    }
-    xz_core::common::block_decoder::lzma_block_decoder(strm, c_mut(block.cast()))
+    };
+    xz_core::common::block_decoder::lzma_block_decoder(strm, block.cast())
 }
 
 #[unsafe(no_mangle)]
@@ -1296,12 +1297,15 @@ pub unsafe extern "C" fn lzma_index_cat(
     src: *mut lzma_index,
     allocator: *const lzma_allocator,
 ) -> lzma_ret {
-    if dest.is_null() || src.is_null() {
+    if dest.is_null() {
         return LZMA_PROG_ERROR;
     }
+    let Some(src) = NonNull::new(src) else {
+        return LZMA_PROG_ERROR;
+    };
     xz_core::common::index::lzma_index_cat(
         c_mut(dest.cast()),
-        c_mut(src.cast()),
+        src.cast(),
         normalize_c_allocator(allocator).cast(),
     )
 }
@@ -1325,10 +1329,10 @@ pub unsafe extern "C" fn lzma_index_encoder(
     };
     // C's lzma_index_encoder_init returns LZMA_PROG_ERROR for a NULL index, after
     // lzma_next_strm_init has already initialised the stream.
-    if i.is_null() {
+    let Some(i) = NonNull::new(i.cast_mut()) else {
         return strm_init_failed(strm);
-    }
-    xz_core::common::index_encoder::lzma_index_encoder(strm, c_ref(i.cast()))
+    };
+    xz_core::common::index_encoder::lzma_index_encoder(strm, i.cast())
 }
 
 #[unsafe(no_mangle)]
@@ -1346,10 +1350,10 @@ pub unsafe extern "C" fn lzma_index_decoder(
     let Some(strm) = c_stream(strm) else {
         return LZMA_PROG_ERROR;
     };
-    if i.is_null() {
+    let Some(i) = NonNull::new(i) else {
         return strm_init_failed(strm);
-    }
-    xz_core::common::index_decoder::lzma_index_decoder(strm, c_mut(i.cast()), memlimit)
+    };
+    xz_core::common::index_decoder::lzma_index_decoder(strm, i.cast(), memlimit)
 }
 
 #[unsafe(no_mangle)]
@@ -1390,11 +1394,11 @@ pub unsafe extern "C" fn lzma_index_hash_end(
     allocator: *const lzma_allocator,
 ) {
     // C does not test NULL; lzma_free(NULL) is a no-op.
-    if index_hash.is_null() {
+    let Some(index_hash) = NonNull::new(index_hash) else {
         return;
-    }
+    };
     xz_core::common::index_hash::lzma_index_hash_end(
-        c_mut(index_hash.cast()),
+        index_hash.cast(),
         normalize_c_allocator(allocator).cast(),
     )
 }
@@ -1578,10 +1582,10 @@ pub unsafe extern "C" fn lzma_file_info_decoder(
     };
     // C's lzma_file_info_decoder_init returns LZMA_PROG_ERROR for a NULL dest_index,
     // after lzma_next_strm_init has already initialised the stream.
-    if i.is_null() {
+    let Some(i) = NonNull::new(i) else {
         return strm_init_failed(strm);
-    }
-    xz_core::common::file_info::lzma_file_info_decoder(strm, c_mut(i.cast()), memlimit, file_size)
+    };
+    xz_core::common::file_info::lzma_file_info_decoder(strm, i.cast(), memlimit, file_size)
 }
 
 /*********************

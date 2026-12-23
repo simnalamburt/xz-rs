@@ -2,6 +2,7 @@ use crate::common::outqueue::{
     lzma_outq_clear_cache, lzma_outq_clear_cache2, lzma_outq_enable_partial_output,
 };
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 struct lzma_stream_coder {
@@ -791,7 +792,7 @@ unsafe fn stream_decode_mt_thread_init(
     ret = lzma_block_decoder_init(
         ::core::ptr::addr_of_mut!((*(*coder).thr).block_decoder),
         allocator,
-        &mut (*(*coder).thr).block_options,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*(*coder).thr).block_options)),
     );
     lzma_filters_free(
         ::core::ptr::addr_of_mut!((*coder).filters) as *mut lzma_filter,
@@ -950,7 +951,7 @@ unsafe fn stream_decode_mt(
                 let ret_3: lzma_ret = lzma_block_decoder_init(
                     ::core::ptr::addr_of_mut!(coder.block_decoder),
                     allocator,
-                    &mut coder.block_options,
+                    NonNull::new_unchecked(::core::ptr::addr_of_mut!(coder.block_options)),
                 );
                 lzma_filters_free(
                     ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter,
@@ -1312,8 +1313,8 @@ unsafe fn stream_decoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const
         ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter,
         allocator,
     );
-    if !coder.index_hash.is_null() {
-        lzma_index_hash_end(&mut *coder.index_hash, allocator);
+    if let Some(index_hash) = NonNull::new(coder.index_hash) {
+        lzma_index_hash_end(index_hash, allocator);
     }
 }
 unsafe fn stream_decoder_mt_get_check(coder: &lzma_stream_coder) -> lzma_check {

@@ -4,6 +4,7 @@ use crate::common::index::{
 };
 use crate::common::index_decoder::lzma_index_decoder_init;
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_file_info_coder {
@@ -261,7 +262,7 @@ unsafe fn file_info_decode(
                 let ret: lzma_ret = lzma_index_decoder_init(
                     ::core::ptr::addr_of_mut!(coder.index_decoder),
                     allocator,
-                    &mut coder.this_index,
+                    NonNull::from(&mut coder.this_index),
                     coder.memlimit - memused,
                 );
                 if ret != LZMA_OK {
@@ -369,7 +370,7 @@ unsafe fn file_info_decode(
                 if !coder.combined_index.is_null() {
                     let ret: lzma_ret = lzma_index_cat(
                         &mut *coder.this_index,
-                        &mut *coder.combined_index,
+                        NonNull::new_unchecked(coder.combined_index),
                         allocator,
                     );
                     if ret != LZMA_OK {
@@ -449,18 +450,18 @@ unsafe fn file_info_decoder_end(
     allocator: *const lzma_allocator,
 ) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.index_decoder), allocator);
-    if !coder.this_index.is_null() {
-        lzma_index_end(&mut *coder.this_index, allocator);
+    if let Some(index) = NonNull::new(coder.this_index) {
+        lzma_index_end(index, allocator);
     }
-    if !coder.combined_index.is_null() {
-        lzma_index_end(&mut *coder.combined_index, allocator);
+    if let Some(index) = NonNull::new(coder.combined_index) {
+        lzma_index_end(index, allocator);
     }
 }
 unsafe fn lzma_file_info_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
     seek_pos: *mut u64,
-    dest_index: &mut *mut lzma_index,
+    dest_index: NonNull<*mut lzma_index>,
     memlimit: u64,
     file_size: u64,
 ) -> lzma_ret {
@@ -470,7 +471,7 @@ unsafe fn lzma_file_info_decoder_init(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
                 *mut u64,
-                &mut *mut lzma_index,
+                NonNull<*mut lzma_index>,
                 u64,
                 u64,
             ) -> lzma_ret,
@@ -482,7 +483,7 @@ unsafe fn lzma_file_info_decoder_init(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
                 *mut u64,
-                &mut *mut lzma_index,
+                NonNull<*mut lzma_index>,
                 u64,
                 u64,
             ) -> lzma_ret,
@@ -496,7 +497,7 @@ unsafe fn lzma_file_info_decoder_init(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
                 *mut u64,
-                &mut *mut lzma_index,
+                NonNull<*mut lzma_index>,
                 u64,
                 u64,
             ) -> lzma_ret,
@@ -508,7 +509,7 @@ unsafe fn lzma_file_info_decoder_init(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
                 *mut u64,
-                &mut *mut lzma_index,
+                NonNull<*mut lzma_index>,
                 u64,
                 u64,
             ) -> lzma_ret,
@@ -528,16 +529,16 @@ unsafe fn lzma_file_info_decoder_init(
     (*coder).file_cur_pos = 0;
     (*coder).file_target_pos = 0;
     (*coder).file_size = file_size;
-    if !(*coder).this_index.is_null() {
-        lzma_index_end(&mut *(*coder).this_index, allocator);
+    if let Some(index) = NonNull::new((*coder).this_index) {
+        lzma_index_end(index, allocator);
     }
     (*coder).this_index = core::ptr::null_mut();
-    if !(*coder).combined_index.is_null() {
-        lzma_index_end(&mut *(*coder).combined_index, allocator);
+    if let Some(index) = NonNull::new((*coder).combined_index) {
+        lzma_index_end(index, allocator);
     }
     (*coder).combined_index = core::ptr::null_mut();
     (*coder).stream_padding = 0;
-    (*coder).dest_index = dest_index;
+    (*coder).dest_index = dest_index.as_ptr();
     (*coder).external_seek_pos = seek_pos;
     (*coder).memlimit = if 1 > memlimit { 1 } else { memlimit };
     (*coder).temp_pos = 0;
@@ -577,9 +578,11 @@ impl NextCoder for lzma_file_info_coder {
         ))
     }
 }
+/// `dest_index` is a pointer because the coder keeps it for later `lzma_code` calls: it
+/// must stay valid until the stream is ended or initialised again.
 pub unsafe fn lzma_file_info_decoder(
     strm: &mut lzma_stream,
-    dest_index: &mut *mut lzma_index,
+    dest_index: NonNull<*mut lzma_index>,
     memlimit: u64,
     file_size: u64,
 ) -> lzma_ret {

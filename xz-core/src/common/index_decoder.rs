@@ -1,5 +1,6 @@
 use crate::common::index::lzma_index_prealloc;
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_index_coder {
@@ -202,8 +203,8 @@ unsafe fn goto_out(
     ret
 }
 unsafe fn index_decoder_end(coder: &mut lzma_index_coder, allocator: *const lzma_allocator) {
-    if !coder.index.is_null() {
-        lzma_index_end(&mut *coder.index, allocator);
+    if let Some(index) = NonNull::new(coder.index) {
+        lzma_index_end(index, allocator);
     }
 }
 unsafe fn index_decoder_memconfig(
@@ -225,11 +226,11 @@ unsafe fn index_decoder_memconfig(
 unsafe fn index_decoder_reset(
     coder: *mut lzma_index_coder,
     allocator: *const lzma_allocator,
-    i: &mut *mut lzma_index,
+    i: NonNull<*mut lzma_index>,
     memlimit: u64,
 ) -> lzma_ret {
-    (*coder).index_ptr = i;
-    *i = core::ptr::null_mut();
+    (*coder).index_ptr = i.as_ptr();
+    i.write(core::ptr::null_mut());
     (*coder).index = lzma_index_init(allocator);
     if (*coder).index.is_null() {
         return LZMA_MEM_ERROR;
@@ -244,7 +245,7 @@ unsafe fn index_decoder_reset(
 pub(crate) unsafe fn lzma_index_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    i: &mut *mut lzma_index,
+    i: NonNull<*mut lzma_index>,
     memlimit: u64,
 ) -> lzma_ret {
     if core::mem::transmute::<
@@ -252,7 +253,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
             unsafe fn(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
-                &mut *mut lzma_index,
+                NonNull<*mut lzma_index>,
                 u64,
             ) -> lzma_ret,
         >,
@@ -262,7 +263,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
             as unsafe fn(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
-                &mut *mut lzma_index,
+                NonNull<*mut lzma_index>,
                 u64,
             ) -> lzma_ret,
     )) != (*next).init
@@ -274,7 +275,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
             unsafe fn(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
-                &mut *mut lzma_index,
+                NonNull<*mut lzma_index>,
                 u64,
             ) -> lzma_ret,
         >,
@@ -284,7 +285,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
             as unsafe fn(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
-                &mut *mut lzma_index,
+                NonNull<*mut lzma_index>,
                 u64,
             ) -> lzma_ret,
     ));
@@ -296,8 +297,8 @@ pub(crate) unsafe fn lzma_index_decoder_init(
         }
         (*next).set_coder(coder);
         (*coder).index = core::ptr::null_mut();
-    } else if !(*coder).index.is_null() {
-        lzma_index_end(&mut *(*coder).index, allocator);
+    } else if let Some(index) = NonNull::new((*coder).index) {
+        lzma_index_end(index, allocator);
     }
     index_decoder_reset(coder, allocator, i, memlimit)
 }
@@ -334,12 +335,14 @@ impl NextCoder for lzma_index_coder {
         ))
     }
 }
+/// `i` is a pointer because the coder keeps it for later `lzma_code` calls: it
+/// must stay valid until the stream is ended or initialised again.
 pub unsafe fn lzma_index_decoder(
     strm: &mut lzma_stream,
-    i: &mut *mut lzma_index,
+    i: NonNull<*mut lzma_index>,
     memlimit: u64,
 ) -> lzma_ret {
-    *i = core::ptr::null_mut();
+    i.write(core::ptr::null_mut());
     let ret_: lzma_ret = lzma_strm_init(strm);
     if ret_ != LZMA_OK {
         return ret_;
@@ -381,8 +384,12 @@ pub unsafe fn lzma_index_buffer_decode(
         pos: 0,
         crc32: 0,
     };
-    let ret_: lzma_ret =
-        index_decoder_reset(::core::ptr::addr_of_mut!(coder), allocator, i, *memlimit);
+    let ret_: lzma_ret = index_decoder_reset(
+        ::core::ptr::addr_of_mut!(coder),
+        allocator,
+        NonNull::from(i),
+        *memlimit,
+    );
     if ret_ != LZMA_OK {
         return ret_;
     }
@@ -401,7 +408,7 @@ pub unsafe fn lzma_index_buffer_decode(
     if ret == LZMA_STREAM_END {
         ret = LZMA_OK;
     } else {
-        lzma_index_end(&mut *coder.index, allocator);
+        lzma_index_end(NonNull::new_unchecked(coder.index), allocator);
         *in_pos = in_start;
         if ret == LZMA_OK {
             ret = LZMA_DATA_ERROR;

@@ -1,4 +1,5 @@
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_block_coder {
@@ -145,24 +146,38 @@ unsafe fn block_decoder_end(coder: &mut lzma_block_coder, allocator: *const lzma
 pub(crate) unsafe fn lzma_block_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    block: &mut lzma_block,
+    block: NonNull<lzma_block>,
 ) -> lzma_ret {
+    let block_ptr: *mut lzma_block = block.as_ptr();
+    let block: &lzma_block = &*block_ptr;
     if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, &mut lzma_block) -> lzma_ret>,
+        Option<
+            unsafe fn(*mut lzma_next_coder, *const lzma_allocator, NonNull<lzma_block>) -> lzma_ret,
+        >,
         uintptr_t,
     >(Some(
         lzma_block_decoder_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, &mut lzma_block) -> lzma_ret,
+            as unsafe fn(
+                *mut lzma_next_coder,
+                *const lzma_allocator,
+                NonNull<lzma_block>,
+            ) -> lzma_ret,
     )) != (*next).init
     {
         lzma_next_end(next, allocator);
     }
     (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, &mut lzma_block) -> lzma_ret>,
+        Option<
+            unsafe fn(*mut lzma_next_coder, *const lzma_allocator, NonNull<lzma_block>) -> lzma_ret,
+        >,
         uintptr_t,
     >(Some(
         lzma_block_decoder_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, &mut lzma_block) -> lzma_ret,
+            as unsafe fn(
+                *mut lzma_next_coder,
+                *const lzma_allocator,
+                NonNull<lzma_block>,
+            ) -> lzma_ret,
     ));
     if lzma_block_unpadded_size(block) == 0
         || !(block.uncompressed_size <= LZMA_VLI_MAX || block.uncompressed_size == LZMA_VLI_UNKNOWN)
@@ -179,7 +194,7 @@ pub(crate) unsafe fn lzma_block_decoder_init(
         (*coder).next = LZMA_NEXT_CODER_INIT;
     }
     (*coder).sequence = SEQ_CODE;
-    (*coder).block = block as *mut lzma_block;
+    (*coder).block = block_ptr;
     (*coder).compressed_size = 0;
     (*coder).uncompressed_size = 0;
     (*coder).compressed_limit = if block.compressed_size == LZMA_VLI_UNKNOWN {
@@ -227,7 +242,10 @@ impl NextCoder for lzma_block_coder {
         block_decoder_end(self, allocator)
     }
 }
-pub unsafe fn lzma_block_decoder(strm: &mut lzma_stream, block: &mut lzma_block) -> lzma_ret {
+/// `block` is a pointer because the coder keeps it for later `lzma_code` calls,
+/// which store the final sizes and the check through it: it must stay valid
+/// until the stream is ended or initialised again.
+pub unsafe fn lzma_block_decoder(strm: &mut lzma_stream, block: NonNull<lzma_block>) -> lzma_ret {
     let ret_: lzma_ret = lzma_strm_init(strm);
     if ret_ != LZMA_OK {
         return ret_;
