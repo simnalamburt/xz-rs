@@ -26,7 +26,8 @@ jobs:
             rust: stable
             static: yes
           - os: windows-latest
-            rust: stable-i686-msvc
+            rust: stable-x86_64-msvc
+            target: i686-pc-windows-msvc
           - os: windows-latest
             rust: stable-x86_64-msvc
           - os: windows-latest
@@ -37,7 +38,8 @@ jobs:
             static: yes
             crt_static: yes
           - os: windows-latest
-            rust: stable-i686-gnu
+            rust: stable-x86_64-gnu
+            target: i686-pc-windows-gnu
           - os: windows-latest
             rust: stable-x86_64-gnu
     steps:
@@ -46,6 +48,21 @@ jobs:
         submodules: true
     - name: Install Rust (rustup)
       run: rustup toolchain install ${{ matrix.rust }} --force-non-host --no-self-update && rustup default ${{ matrix.rust }} --force-non-host
+      shell: bash
+    # Rust 1.100 ships the i686 Windows targets without a compiler that runs on them, so
+    # cross-compile from x86_64. The tests still run, as 32-bit processes.
+    - name: Set target
+      if: matrix.target
+      run: |
+        rustup target add ${{ matrix.target }}
+        echo CARGO_BUILD_TARGET=${{ matrix.target }} >> "$GITHUB_ENV"
+      shell: bash
+    # The MinGW on the runner's PATH is 64-bit only, and rustup has no linker for this target.
+    - name: Install 32-bit MinGW
+      if: matrix.target == 'i686-pc-windows-gnu'
+      run: |
+        /c/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-i686-gcc
+        cygpath -w /c/msys64/mingw32/bin >> "$GITHUB_PATH"
       shell: bash
     - uses: Swatinem/rust-cache@v2
       with:
