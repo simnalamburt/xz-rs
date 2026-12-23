@@ -221,7 +221,6 @@ pub(crate) unsafe fn lzma2_encoder_end(
     allocator: *const lzma_allocator,
 ) {
     crate::alloc::internal_free(coder.lzma, allocator);
-    crate::alloc::internal_free(coder, allocator);
 }
 pub(crate) unsafe fn lzma2_encoder_options_update(
     coder: &mut lzma_lzma2_coder,

@@ -132,7 +132,6 @@ unsafe fn alone_decode(
 }
 unsafe fn alone_decoder_end(coder: &mut lzma_alone_coder, allocator: *const lzma_allocator) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
-    crate::alloc::internal_free(coder, allocator);
 }
 unsafe fn alone_decoder_memconfig(
     coder: &mut lzma_alone_coder,

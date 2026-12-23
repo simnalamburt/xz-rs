@@ -205,7 +205,6 @@ unsafe fn index_decoder_end(coder: &mut lzma_index_coder, allocator: *const lzma
     if !coder.index.is_null() {
         lzma_index_end(&mut *coder.index, allocator);
     }
-    crate::alloc::internal_free(coder, allocator);
 }
 unsafe fn index_decoder_memconfig(
     coder: &mut lzma_index_coder,

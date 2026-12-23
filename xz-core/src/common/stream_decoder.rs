@@ -269,7 +269,6 @@ unsafe fn stream_decoder_end(coder: &mut lzma_stream_coder, allocator: *const lz
     if !coder.index_hash.is_null() {
         lzma_index_hash_end(&mut *coder.index_hash, allocator);
     }
-    crate::alloc::internal_free(coder, allocator);
 }
 unsafe fn stream_decoder_get_check(coder: &lzma_stream_coder) -> lzma_check {
     coder.stream_flags.check

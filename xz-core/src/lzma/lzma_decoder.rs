@@ -3052,12 +3052,6 @@ pub unsafe fn lzma_lzma_decoder_create(
     (*lz_options).preset_dict_size = (*options).preset_dict_size as size_t;
     LZMA_OK
 }
-pub(crate) unsafe fn lzma_decoder_end(
-    coder: &mut lzma_lzma1_decoder,
-    allocator: *const lzma_allocator,
-) {
-    crate::alloc::internal_free(coder as *mut lzma_lzma1_decoder, allocator);
-}
 unsafe fn lzma_decoder_init(
     lz: *mut lzma_lz_decoder,
     allocator: *const lzma_allocator,

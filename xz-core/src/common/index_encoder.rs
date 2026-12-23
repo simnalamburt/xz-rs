@@ -117,9 +117,6 @@ unsafe fn index_encode(
     }
     ret
 }
-unsafe fn index_encoder_end(coder: *mut c_void, allocator: *const lzma_allocator) {
-    crate::alloc::internal_free(coder as *mut lzma_index_coder, allocator);
-}
 unsafe fn index_encoder_reset(coder: *mut lzma_index_coder, i: &lzma_index) {
     lzma_index_iter_init(&mut (*coder).iter, i);
     (*coder).sequence = SEQ_INDICATOR;

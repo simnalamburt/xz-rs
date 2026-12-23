@@ -5,14 +5,11 @@ pub(crate) trait DeltaCoder: NextCoder + 'static {
     fn wrap(coder: lzma_delta_coder) -> Self;
     fn delta(&mut self) -> &mut lzma_delta_coder;
 }
-/// Ends the chain and frees the coder. `T` is the wrapper `coder` was
-/// allocated as.
-pub(crate) unsafe fn delta_coder_end<T: DeltaCoder>(
-    coder: &mut T,
+pub(crate) unsafe fn delta_coder_end(
+    coder: &mut lzma_delta_coder,
     allocator: *const lzma_allocator,
 ) {
-    lzma_next_end(::core::ptr::addr_of_mut!(coder.delta().next), allocator);
-    crate::alloc::internal_free(coder as *mut T, allocator);
+    lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
 }
 pub(crate) unsafe fn lzma_delta_coder_init<T: DeltaCoder>(
     next: *mut lzma_next_coder,

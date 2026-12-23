@@ -192,7 +192,6 @@ unsafe fn stream_encoder_end(coder: &mut lzma_stream_coder, allocator: *const lz
         ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter,
         allocator,
     );
-    crate::alloc::internal_free(coder, allocator);
 }
 #[inline(always)]
 unsafe fn stream_encoder_update_before_block(

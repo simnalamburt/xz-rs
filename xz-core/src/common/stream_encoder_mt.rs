@@ -957,7 +957,6 @@ unsafe fn stream_encoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const
     }
     mythread_cond_destroy(::core::ptr::addr_of_mut!(coder.cond));
     mythread_mutex_destroy(::core::ptr::addr_of_mut!(coder.mutex));
-    crate::alloc::internal_free(coder, allocator);
 }
 unsafe fn stream_encoder_mt_update(
     coder: &mut lzma_stream_coder,

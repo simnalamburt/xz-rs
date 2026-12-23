@@ -455,7 +455,6 @@ unsafe fn file_info_decoder_end(
     if !coder.combined_index.is_null() {
         lzma_index_end(&mut *coder.combined_index, allocator);
     }
-    crate::alloc::internal_free(coder, allocator);
 }
 unsafe fn lzma_file_info_decoder_init(
     next: *mut lzma_next_coder,

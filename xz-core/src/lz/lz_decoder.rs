@@ -107,11 +107,10 @@ impl lzma_lz_decoder {
 
     pub unsafe fn end(&mut self, allocator: *const lzma_allocator) {
         match *self {
-            Self::Lzma1(coder) => {
-                crate::lzma::lzma_decoder::lzma_decoder_end(&mut *coder, allocator)
-            }
+            Self::Lzma1(coder) => crate::alloc::internal_free(coder, allocator),
             Self::Lzma2(coder) => {
-                crate::lzma::lzma2_decoder::lzma2_decoder_end(&mut *coder, allocator)
+                crate::lzma::lzma2_decoder::lzma2_decoder_end(&mut *coder, allocator);
+                crate::alloc::internal_free(coder, allocator);
             }
             Self::Uninitialized => {
                 #[cfg(feature = "custom_allocator")]
@@ -255,7 +254,6 @@ unsafe fn lz_decoder_end(coder: &mut lzma_coder, allocator: *const lzma_allocato
         allocator,
     );
     coder.lz.end(allocator);
-    crate::alloc::internal_free(coder, allocator);
 }
 pub unsafe fn lzma_lz_decoder_init(
     next: *mut lzma_next_coder,

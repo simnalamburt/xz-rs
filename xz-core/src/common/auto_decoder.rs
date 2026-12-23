@@ -91,7 +91,6 @@ unsafe fn auto_decode(
 }
 unsafe fn auto_decoder_end(coder: &mut lzma_auto_coder, allocator: *const lzma_allocator) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
-    crate::alloc::internal_free(coder, allocator);
 }
 unsafe fn auto_decoder_get_check(coder: &lzma_auto_coder) -> lzma_check {
     coder.next.get_check().unwrap_or(LZMA_CHECK_NONE)

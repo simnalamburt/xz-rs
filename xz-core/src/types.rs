@@ -1072,7 +1072,7 @@ pub(crate) struct lzma_simple_coder {
     pub(crate) pos: size_t,
     pub(crate) filtered: size_t,
     pub(crate) size: size_t,
-    pub(crate) buffer: [u8; 0],
+    pub(crate) buffer: *mut u8,
 }
 pub use crate::check::check::{
     lzma_check_finish, lzma_check_init, lzma_check_is_supported, lzma_check_size, lzma_check_update,

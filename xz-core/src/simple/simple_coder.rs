@@ -55,7 +55,7 @@ unsafe fn simple_code(
     }
     if coder.pos < coder.filtered {
         lzma_bufcpy(
-            ::core::ptr::addr_of_mut!(coder.buffer) as *mut u8,
+            coder.buffer,
             ::core::ptr::addr_of_mut!(coder.pos),
             coder.filtered,
             out,
@@ -76,7 +76,7 @@ unsafe fn simple_code(
         let out_start: size_t = *out_pos;
         if buf_avail > 0 {
             core::ptr::copy_nonoverlapping(
-                (::core::ptr::addr_of_mut!(coder.buffer) as *mut u8).add(coder.pos) as *const u8,
+                coder.buffer.add(coder.pos) as *const u8,
                 out.add(*out_pos) as *mut u8,
                 buf_avail,
             );
@@ -106,14 +106,14 @@ unsafe fn simple_code(
             *out_pos -= unfiltered;
             core::ptr::copy_nonoverlapping(
                 out.add(*out_pos) as *const u8,
-                ::core::ptr::addr_of_mut!(coder.buffer) as *mut u8,
+                coder.buffer,
                 unfiltered,
             );
         }
     } else if coder.pos > 0 {
         core::ptr::copy(
-            (::core::ptr::addr_of_mut!(coder.buffer) as *mut u8).add(coder.pos) as *const u8,
-            ::core::ptr::addr_of_mut!(coder.buffer) as *mut u8,
+            coder.buffer.add(coder.pos) as *const u8,
+            coder.buffer,
             buf_avail,
         );
         coder.size -= coder.pos;
@@ -126,7 +126,7 @@ unsafe fn simple_code(
             input,
             in_pos,
             in_size,
-            ::core::ptr::addr_of_mut!(coder.buffer) as *mut u8,
+            coder.buffer,
             ::core::ptr::addr_of_mut!(coder.size),
             coder.allocated,
             action,
@@ -136,16 +136,13 @@ unsafe fn simple_code(
         }
         coder.filtered = call_filter(
             coder as *mut lzma_simple_coder,
-            core::slice::from_raw_parts_mut(
-                ::core::ptr::addr_of_mut!(coder.buffer) as *mut u8,
-                coder.size,
-            ),
+            core::slice::from_raw_parts_mut(coder.buffer, coder.size),
         );
         if coder.end_was_reached {
             coder.filtered = coder.size;
         }
         lzma_bufcpy(
-            ::core::ptr::addr_of_mut!(coder.buffer) as *mut u8,
+            coder.buffer,
             ::core::ptr::addr_of_mut!(coder.pos),
             coder.filtered,
             out,
@@ -161,11 +158,7 @@ unsafe fn simple_code(
 unsafe fn simple_coder_end(coder: &mut lzma_simple_coder, allocator: *const lzma_allocator) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
     crate::alloc::internal_free_untyped_bytes(coder.simple, allocator);
-    crate::alloc::internal_free_array(
-        (coder as *mut lzma_simple_coder).cast::<u8>(),
-        core::mem::size_of::<lzma_simple_coder>() + coder.allocated,
-        allocator,
-    );
+    crate::alloc::internal_free_array(coder.buffer, coder.allocated, allocator);
 }
 unsafe fn simple_coder_update(
     coder: &mut lzma_simple_coder,
@@ -191,10 +184,7 @@ pub(crate) unsafe fn lzma_simple_coder_init(
 ) -> lzma_ret {
     let mut coder: *mut lzma_simple_coder = (*next).coder_as::<lzma_simple_coder>();
     if coder.is_null() {
-        coder = crate::alloc::internal_alloc_array::<u8>(
-            core::mem::size_of::<lzma_simple_coder>() + 2 * unfiltered_max,
-            allocator,
-        ) as *mut lzma_simple_coder;
+        coder = crate::alloc::internal_alloc_object::<lzma_simple_coder>(allocator);
         if coder.is_null() {
             return LZMA_MEM_ERROR;
         }
@@ -202,13 +192,16 @@ pub(crate) unsafe fn lzma_simple_coder_init(
         (*coder).next = LZMA_NEXT_CODER_INIT;
         (*coder).filter = filter;
         (*coder).allocated = 2 * unfiltered_max;
+        (*coder).simple = core::ptr::null_mut();
+        (*coder).buffer = crate::alloc::internal_alloc_array::<u8>((*coder).allocated, allocator);
+        if (*coder).buffer.is_null() {
+            return LZMA_MEM_ERROR;
+        }
         if simple_size > 0 {
             (*coder).simple = crate::alloc::internal_alloc_untyped_bytes(simple_size, allocator);
             if (*coder).simple.is_null() {
                 return LZMA_MEM_ERROR;
             }
-        } else {
-            (*coder).simple = core::ptr::null_mut();
         }
     }
     if !(*filters).options.is_null() {

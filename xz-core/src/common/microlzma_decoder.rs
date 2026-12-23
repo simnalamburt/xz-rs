@@ -139,7 +139,6 @@ unsafe fn microlzma_decoder_end(
     allocator: *const lzma_allocator,
 ) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.lzma), allocator);
-    crate::alloc::internal_free(coder, allocator);
 }
 unsafe fn microlzma_decoder_init(
     next: *mut lzma_next_coder,

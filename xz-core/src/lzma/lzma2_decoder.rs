@@ -178,7 +178,6 @@ pub(crate) unsafe fn lzma2_decoder_end(
     allocator: *const lzma_allocator,
 ) {
     coder.lzma.end(allocator);
-    crate::alloc::internal_free(coder, allocator);
 }
 unsafe fn lzma2_decoder_init(
     lz: *mut lzma_lz_decoder,

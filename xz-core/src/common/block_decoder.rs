@@ -141,7 +141,6 @@ unsafe fn block_decode(
 }
 unsafe fn block_decoder_end(coder: &mut lzma_block_coder, allocator: *const lzma_allocator) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
-    crate::alloc::internal_free(coder, allocator);
 }
 pub(crate) unsafe fn lzma_block_decoder_init(
     next: *mut lzma_next_coder,

@@ -11,8 +11,16 @@ use crate::types::{
 /// `None`, and the callers that used to test the slot test the result instead.
 ///
 /// The state is allocated through `lzma_allocator` by the init function that
-/// fills [`lzma_next_coder::coder`], and [`end`](Self::end) frees it again,
-/// as C's end functions do; `lzma_next_end` calls nothing after it.
+/// fills [`lzma_next_coder::coder`], and freed by `lzma_next_end` after
+/// [`end`](Self::end) has released what it owns. C's end functions free the
+/// state themselves; a method cannot free the `self` it borrows.
+///
+/// `&mut self` claims that nothing else reaches the state until the method
+/// returns, so a coder must not embed anything that is written through another
+/// pointer in the meantime. Such data is its own allocation and the coder holds
+/// the pointer: the `block_options` that a Block coder completes, the index slot
+/// an Index decoder fills, and what the worker threads of the threaded coders
+/// share with the main thread.
 pub trait NextCoder {
     unsafe fn code(
         &mut self,
@@ -25,11 +33,9 @@ pub trait NextCoder {
         out_size: size_t,
         action: lzma_action,
     ) -> lzma_ret;
-    /// Releases what the state owns and frees the state. The default is for a
+    /// Releases what the state owns, but not the state. The default is for a
     /// state that owns nothing.
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
-        crate::alloc::internal_free_dyn(self, allocator);
-    }
+    unsafe fn end(&mut self, _allocator: *const lzma_allocator) {}
     /// `(progress_in, progress_out)`, or `None` to report the stream's totals.
     unsafe fn get_progress(&mut self) -> Option<(u64, u64)> {
         None

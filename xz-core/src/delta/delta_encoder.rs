@@ -130,7 +130,7 @@ impl NextCoder for lzma_delta_encoder {
         )
     }
     unsafe fn end(&mut self, allocator: *const lzma_allocator) {
-        delta_coder_end(self, allocator)
+        delta_coder_end(&mut self.0, allocator)
     }
     fn can_update(&self) -> bool {
         true

@@ -106,6 +106,7 @@ pub unsafe fn lzma_next_end(next: *mut lzma_next_coder, allocator: *const lzma_a
     }
     if let Some(mut coder) = (*next).coder {
         coder.as_mut().end(allocator);
+        crate::alloc::internal_free_dyn(coder.as_ptr(), allocator);
     }
     *next = LZMA_NEXT_CODER_INIT;
 }

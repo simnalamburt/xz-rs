@@ -1082,12 +1082,6 @@ pub unsafe fn lzma_lzma_encoder_create(
     set_lz_options(lz_options, options);
     lzma_lzma_encoder_reset(coder, options)
 }
-pub(crate) unsafe fn lzma_encoder_end(
-    coder: &mut lzma_lzma1_encoder,
-    allocator: *const lzma_allocator,
-) {
-    crate::alloc::internal_free(coder as *mut lzma_lzma1_encoder, allocator);
-}
 unsafe fn lzma_encoder_init(
     lz: *mut lzma_lz_encoder,
     allocator: *const lzma_allocator,
