@@ -1,58 +1,60 @@
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
-fn target_deps_dir() -> PathBuf {
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
-    let workspace_root = manifest_dir.parent().unwrap();
-    let target_root = env::var_os("CARGO_TARGET_DIR")
-        .map(PathBuf::from)
-        .map(|path| {
-            if path.is_relative() {
-                workspace_root.join(path)
-            } else {
-                path
-            }
-        })
-        .unwrap_or_else(|| workspace_root.join("target"));
-    let profile = env::var("PROFILE").unwrap();
-    let target = env::var("TARGET").unwrap();
+use serde_json::Value;
 
-    let triple_root = target_root.join(&target);
-    let profile_root = if triple_root.exists() {
-        triple_root.join(&profile)
-    } else {
-        target_root.join(&profile)
-    };
-    profile_root.join("deps")
+/// `--extern` and `-L dependency` arguments for the crates xz-sys depends on.
+///
+/// Cargo does not tell a build script where the dependencies of its package are, and the layout
+/// of its build directory is not a stable interface: `target/debug/deps` is gone since 1.100. So
+/// build them here and take the paths from cargo's JSON messages.
+fn dependency_args(out_dir: &Path, externs: &[&str]) -> Vec<String> {
+    // The cargo that runs this build script holds the lock of its own directories.
+    let target_dir = out_dir.join("xz-sys-deps");
+    let output = Command::new(env::var_os("CARGO").unwrap())
+        .args(["check", "--lib", "--message-format=json"])
+        .args(["--manifest-path", "../xz-sys/Cargo.toml"])
+        .args(["--target", &env::var("TARGET").unwrap()])
+        .arg("--target-dir")
+        .arg(&target_dir)
+        .stderr(Stdio::inherit())
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "cargo check of xz-sys failed");
+
+    let mut args = Vec::new();
+    let mut missing = externs.to_vec();
+    for line in String::from_utf8(output.stdout).unwrap().lines() {
+        let message: Value = serde_json::from_str(line).unwrap();
+        if message["reason"] != "compiler-artifact" {
+            continue;
+        }
+        let filenames = message["filenames"].as_array().unwrap();
+        let Some(rmeta) = filenames
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|name| name.ends_with(".rmeta"))
+        else {
+            continue;
+        };
+        let dir = Path::new(rmeta).parent().unwrap().display();
+        args.push(format!("-L dependency=\"{dir}\""));
+
+        let name = message["target"]["name"].as_str().unwrap();
+        if let Some(i) = missing.iter().position(|&krate| krate == name) {
+            args.push(format!("--extern {name}=\"{rmeta}\""));
+            missing.swap_remove(i);
+        }
+    }
+    assert!(missing.is_empty(), "cargo built no {missing:?} for xz-sys");
+    args.sort();
+    args.dedup();
+    args
 }
 
-fn latest_rlib(deps_dir: &Path, crate_name: &str) -> PathBuf {
-    let prefix = format!("lib{crate_name}-");
-    fs::read_dir(deps_dir)
-        .unwrap()
-        .filter_map(|entry| {
-            let entry = entry.ok()?;
-            let path = entry.path();
-            let file_name = path.file_name()?.to_str()?;
-            (file_name.starts_with(&prefix) && path.extension().is_some_and(|ext| ext == "rlib"))
-                .then_some(path)
-        })
-        .max_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
-        .unwrap_or_else(|| {
-            panic!(
-                "missing compiled dependency for {crate_name} in {}",
-                deps_dir.display()
-            )
-        })
-}
-
-fn write_rustc_wrapper(
-    out_dir: &Path,
-    deps_dir: &Path,
-    bare_externs: &[&str],
-    path_externs: &[(&str, PathBuf)],
-) -> PathBuf {
+fn write_rustc_wrapper(out_dir: &Path, args: &[String]) -> PathBuf {
     let real_rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     let wrapper = if cfg!(windows) {
         out_dir.join("ctest-rustc.bat")
@@ -60,14 +62,7 @@ fn write_rustc_wrapper(
         out_dir.join("ctest-rustc.sh")
     };
 
-    let mut args = format!("-L dependency=\"{}\"", deps_dir.display());
-    for name in bare_externs {
-        args.push_str(&format!(" --extern {name}"));
-    }
-    for (name, path) in path_externs {
-        args.push_str(&format!(" --extern {name}=\"{}\"", path.display()));
-    }
-
+    let args = args.join(" ");
     let script = if cfg!(windows) {
         format!("@echo off\r\n\"{real_rustc}\" {args} %*\r\n")
     } else {
@@ -118,15 +113,9 @@ fn main() {
 
     let rust_api = "../xz-sys/src/lib.rs";
 
-    let deps_dir = target_deps_dir();
-    let bare_externs = vec!["libc"];
-    let path_externs = vec![("xz_core", latest_rlib(&deps_dir, "xz_core"))];
-    let rustc_wrapper = write_rustc_wrapper(
-        &PathBuf::from(env::var_os("OUT_DIR").unwrap()),
-        &deps_dir,
-        &bare_externs,
-        &path_externs,
-    );
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let args = dependency_args(&out_dir, &["libc", "xz_core"]);
+    let rustc_wrapper = write_rustc_wrapper(&out_dir, &args);
     env::set_var("RUSTC", &rustc_wrapper);
     ctest::generate_test(&mut cfg, rust_api, "all.rs").unwrap();
 }
