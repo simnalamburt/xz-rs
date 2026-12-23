@@ -748,6 +748,7 @@ version = "0.1.0"
 dependencies = [
  "ctest",
  "libc",
+ "serde_json",
  "xz-sys",
 ]
 

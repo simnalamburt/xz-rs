@@ -12,6 +12,7 @@ libc = "0.2"
 
 [build-dependencies]
 ctest = "0.5.1"
+serde_json = "1"
 
 [features]
 xz-sys = ["dep:xz-sys"]
