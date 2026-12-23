@@ -12,7 +12,7 @@ struct worker_thread_s {
     pub in_alloc_size: size_t,
     pub in_size: size_t,
     pub outbuf: *mut lzma_outbuf,
-    pub coder: *mut lzma_stream_coder,
+    pub shared: *mut stream_encoder_mt_shared,
     #[cfg(feature = "custom_allocator")]
     pub allocator: *const lzma_allocator,
     pub progress_in: u64,
@@ -50,12 +50,26 @@ unsafe fn set_worker_allocator(thr: *mut worker_thread, allocator: *const lzma_a
         let _ = (thr, allocator);
     }
 }
+/// What the worker threads reach while the main thread is in
+/// [`NextCoder::code`]. It is its own allocation because `&mut self` claims the
+/// coder for the main thread. C keeps these in the coder. `check` and
+/// `block_size` only change while no worker runs; `mutex` guards the rest.
+struct stream_encoder_mt_shared {
+    block_size: size_t,
+    check: lzma_check,
+    thread_error: lzma_ret,
+    threads_free: *mut worker_thread,
+    progress_in: u64,
+    progress_out: u64,
+    mutex: mythread_mutex,
+    cond: mythread_cond,
+}
 type lzma_stream_coder = lzma_stream_coder_s;
 #[derive(Copy, Clone)]
 #[repr(C)]
 struct lzma_stream_coder_s {
     pub sequence: stream_encoder_mt_seq,
-    pub block_size: size_t,
+    pub shared: *mut stream_encoder_mt_shared,
     pub filters: [lzma_filter; 5],
     pub filters_cache: [lzma_filter; 5],
     pub index: *mut lzma_index,
@@ -66,16 +80,10 @@ struct lzma_stream_coder_s {
     pub outq: lzma_outq,
     pub outbuf_alloc_size: size_t,
     pub timeout: u32,
-    pub thread_error: lzma_ret,
     pub threads: *mut worker_thread,
     pub threads_max: u32,
     pub threads_initialized: u32,
-    pub threads_free: *mut worker_thread,
     pub thr: *mut worker_thread,
-    pub progress_in: u64,
-    pub progress_out: u64,
-    pub mutex: mythread_mutex,
-    pub cond: mythread_cond,
 }
 pub type stream_encoder_mt_seq = c_uint;
 pub const SEQ_STREAM_FOOTER: stream_encoder_mt_seq = 3;
@@ -89,19 +97,19 @@ pub const BLOCK_SIZE_MAX: c_ulonglong = UINT64_MAX.wrapping_div(LZMA_THREADS_MAX
 unsafe fn worker_error(thr: *mut worker_thread, ret: lzma_ret) {
     let mut mythread_i_207: c_uint = 0;
     while if mythread_i_207 != 0 {
-        mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*thr).coder).mutex));
+        mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*thr).shared).mutex));
         0
     } else {
-        mythread_mutex_lock(::core::ptr::addr_of_mut!((*(*thr).coder).mutex));
+        mythread_mutex_lock(::core::ptr::addr_of_mut!((*(*thr).shared).mutex));
         1
     } != 0
     {
         let mut mythread_j_207: c_uint = 0;
         while mythread_j_207 == 0 {
-            if (*(*thr).coder).thread_error == LZMA_OK {
-                (*(*thr).coder).thread_error = ret;
+            if (*(*thr).shared).thread_error == LZMA_OK {
+                (*(*thr).shared).thread_error = ret;
             }
-            mythread_cond_signal(::core::ptr::addr_of_mut!((*(*thr).coder).cond));
+            mythread_cond_signal(::core::ptr::addr_of_mut!((*(*thr).shared).cond));
             mythread_j_207 = 1;
         }
         mythread_i_207 = 1;
@@ -115,9 +123,9 @@ unsafe fn worker_encode(
     (*thr).block_options = lzma_block {
         version: 0,
         header_size: 0,
-        check: (*(*thr).coder).stream_flags.check,
+        check: (*(*thr).shared).check,
         compressed_size: (*(*thr).outbuf).allocated as lzma_vli,
-        uncompressed_size: (*(*thr).coder).block_size as lzma_vli,
+        uncompressed_size: (*(*thr).shared).block_size as lzma_vli,
         filters: ::core::ptr::addr_of_mut!((*thr).filters) as *mut lzma_filter,
         raw_check: [0; 64],
         reserved_ptr1: core::ptr::null_mut(),
@@ -346,10 +354,10 @@ unsafe extern "C" fn worker_start(thr_ptr: *mut c_void) -> *mut c_void {
         }
         let mut mythread_i_408: c_uint = 0;
         while if mythread_i_408 != 0 {
-            mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*thr).coder).mutex));
+            mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*thr).shared).mutex));
             0
         } else {
-            mythread_mutex_lock(::core::ptr::addr_of_mut!((*(*thr).coder).mutex));
+            mythread_mutex_lock(::core::ptr::addr_of_mut!((*(*thr).shared).mutex));
             1
         } != 0
         {
@@ -359,13 +367,13 @@ unsafe extern "C" fn worker_start(thr_ptr: *mut c_void) -> *mut c_void {
                     (*(*thr).outbuf).pos = out_pos;
                     (*(*thr).outbuf).finished = true;
                 }
-                (*(*thr).coder).progress_in += (*(*thr).outbuf).uncompressed_size as u64;
-                (*(*thr).coder).progress_out += out_pos as u64;
+                (*(*thr).shared).progress_in += (*(*thr).outbuf).uncompressed_size as u64;
+                (*(*thr).shared).progress_out += out_pos as u64;
                 (*thr).progress_in = 0;
                 (*thr).progress_out = 0;
-                (*thr).next = (*(*thr).coder).threads_free;
-                (*(*thr).coder).threads_free = thr;
-                mythread_cond_signal(::core::ptr::addr_of_mut!((*(*thr).coder).cond));
+                (*thr).next = (*(*thr).shared).threads_free;
+                (*(*thr).shared).threads_free = thr;
+                mythread_cond_signal(::core::ptr::addr_of_mut!((*(*thr).shared).cond));
                 mythread_j_408 = 1;
             }
             mythread_i_408 = 1;
@@ -488,16 +496,17 @@ unsafe fn initialize_new_thread(
         .threads
         .offset((*coder).threads_initialized as isize)
         as *mut worker_thread;
-    (*thr).in_0 = crate::alloc::internal_alloc_array::<u8>((*coder).block_size, allocator);
+    (*thr).in_0 =
+        crate::alloc::internal_alloc_array::<u8>((*(*coder).shared).block_size, allocator);
     if (*thr).in_0.is_null() {
         return LZMA_MEM_ERROR;
     }
-    (*thr).in_alloc_size = (*coder).block_size;
+    (*thr).in_alloc_size = (*(*coder).shared).block_size;
     if mythread_mutex_init(::core::ptr::addr_of_mut!((*thr).mutex)) == 0 {
         if mythread_cond_init(::core::ptr::addr_of_mut!((*thr).cond)) == 0 {
             (*thr).state = THR_IDLE;
             set_worker_allocator(thr, allocator);
-            (*thr).coder = coder;
+            (*thr).shared = (*coder).shared;
             (*thr).progress_in = 0;
             (*thr).progress_out = 0;
             (*thr).block_encoder = LZMA_NEXT_CODER_INIT;
@@ -544,18 +553,18 @@ unsafe fn get_thread(coder: *mut lzma_stream_coder, allocator: *const lzma_alloc
     }
     let mut mythread_i_560: c_uint = 0;
     while if mythread_i_560 != 0 {
-        mythread_mutex_unlock(::core::ptr::addr_of_mut!((*coder).mutex));
+        mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*coder).shared).mutex));
         0
     } else {
-        mythread_mutex_lock(::core::ptr::addr_of_mut!((*coder).mutex));
+        mythread_mutex_lock(::core::ptr::addr_of_mut!((*(*coder).shared).mutex));
         1
     } != 0
     {
         let mut mythread_j_560: c_uint = 0;
         while mythread_j_560 == 0 {
-            if !(*coder).threads_free.is_null() {
-                (*coder).thr = (*coder).threads_free;
-                (*coder).threads_free = (*(*coder).threads_free).next;
+            if !(*(*coder).shared).threads_free.is_null() {
+                (*coder).thr = (*(*coder).shared).threads_free;
+                (*(*coder).shared).threads_free = (*(*(*coder).shared).threads_free).next;
             }
             mythread_j_560 = 1;
         }
@@ -626,10 +635,10 @@ unsafe fn stream_encode_in(
             in_size,
             (*(*coder).thr).in_0,
             ::core::ptr::addr_of_mut!(thr_in_size),
-            (*coder).block_size,
+            (*(*coder).shared).block_size,
         );
-        let finish: bool =
-            thr_in_size == (*coder).block_size || *in_pos == in_size && action != LZMA_RUN;
+        let finish: bool = thr_in_size == (*(*coder).shared).block_size
+            || *in_pos == in_size && action != LZMA_RUN;
         let mut block_error: bool = false;
         let mut mythread_i_628: c_uint = 0;
         while if mythread_i_628 != 0 {
@@ -659,16 +668,16 @@ unsafe fn stream_encode_in(
             let mut ret_0: lzma_ret = LZMA_OK;
             let mut mythread_i_649: c_uint = 0;
             while if mythread_i_649 != 0 {
-                mythread_mutex_unlock(::core::ptr::addr_of_mut!((*coder).mutex));
+                mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*coder).shared).mutex));
                 0
             } else {
-                mythread_mutex_lock(::core::ptr::addr_of_mut!((*coder).mutex));
+                mythread_mutex_lock(::core::ptr::addr_of_mut!((*(*coder).shared).mutex));
                 1
             } != 0
             {
                 let mut mythread_j_649: c_uint = 0;
                 while mythread_j_649 == 0 {
-                    ret_0 = (*coder).thread_error;
+                    ret_0 = (*(*coder).shared).thread_error;
                     mythread_j_649 = 1;
                 }
                 mythread_i_649 = 1;
@@ -691,39 +700,39 @@ unsafe fn wait_for_work(
         *has_blocked = true;
         mythread_condtime_set(
             wait_abs,
-            ::core::ptr::addr_of_mut!((*coder).cond),
+            ::core::ptr::addr_of_mut!((*(*coder).shared).cond),
             (*coder).timeout,
         );
     }
     let mut timed_out: bool = false;
     let mut mythread_i_689: c_uint = 0;
     while if mythread_i_689 != 0 {
-        mythread_mutex_unlock(::core::ptr::addr_of_mut!((*coder).mutex));
+        mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*coder).shared).mutex));
         0
     } else {
-        mythread_mutex_lock(::core::ptr::addr_of_mut!((*coder).mutex));
+        mythread_mutex_lock(::core::ptr::addr_of_mut!((*(*coder).shared).mutex));
         1
     } != 0
     {
         let mut mythread_j_689: c_uint = 0;
         while mythread_j_689 == 0 {
             while (!has_input
-                || (*coder).threads_free.is_null()
+                || (*(*coder).shared).threads_free.is_null()
                 || !lzma_outq_has_buf(&(*coder).outq))
                 && !lzma_outq_is_readable(::core::ptr::addr_of_mut!((*coder).outq))
-                && (*coder).thread_error == LZMA_OK
+                && (*(*coder).shared).thread_error == LZMA_OK
                 && !timed_out
             {
                 if (*coder).timeout != 0 {
                     timed_out = mythread_cond_timedwait(
-                        ::core::ptr::addr_of_mut!((*coder).cond),
-                        ::core::ptr::addr_of_mut!((*coder).mutex),
+                        ::core::ptr::addr_of_mut!((*(*coder).shared).cond),
+                        ::core::ptr::addr_of_mut!((*(*coder).shared).mutex),
                         wait_abs,
                     ) != 0;
                 } else {
                     mythread_cond_wait(
-                        ::core::ptr::addr_of_mut!((*coder).cond),
-                        ::core::ptr::addr_of_mut!((*coder).mutex),
+                        ::core::ptr::addr_of_mut!((*(*coder).shared).cond),
+                        ::core::ptr::addr_of_mut!((*(*coder).shared).mutex),
                     );
                 }
             }
@@ -754,16 +763,16 @@ unsafe fn stream_encode_mt_blocks(
     loop {
         let mut mythread_i_747: c_uint = 0;
         while if mythread_i_747 != 0 {
-            mythread_mutex_unlock(::core::ptr::addr_of_mut!((*coder).mutex));
+            mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*coder).shared).mutex));
             0
         } else {
-            mythread_mutex_lock(::core::ptr::addr_of_mut!((*coder).mutex));
+            mythread_mutex_lock(::core::ptr::addr_of_mut!((*(*coder).shared).mutex));
             1
         } != 0
         {
             let mut mythread_j_747: c_uint = 0;
             while mythread_j_747 == 0 {
-                ret = (*coder).thread_error;
+                ret = (*(*coder).shared).thread_error;
                 if ret != LZMA_OK {
                     break;
                 }
@@ -841,7 +850,7 @@ unsafe fn stream_encode_mt_blocks(
         return ret_;
     }
     (*coder).sequence = SEQ_INDEX;
-    (*coder).progress_out +=
+    (*(*coder).shared).progress_out +=
         (lzma_index_size(c_ref((*coder).index)) + LZMA_STREAM_HEADER_SIZE as lzma_vli) as u64;
     LZMA_STREAM_END
 }
@@ -956,8 +965,9 @@ unsafe fn stream_encoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const
     if let Some(index) = NonNull::new(coder.index) {
         lzma_index_end(index, allocator);
     }
-    mythread_cond_destroy(::core::ptr::addr_of_mut!(coder.cond));
-    mythread_mutex_destroy(::core::ptr::addr_of_mut!(coder.mutex));
+    mythread_cond_destroy(::core::ptr::addr_of_mut!((*coder.shared).cond));
+    mythread_mutex_destroy(::core::ptr::addr_of_mut!((*coder.shared).mutex));
+    crate::alloc::internal_free(coder.shared, allocator);
 }
 unsafe fn stream_encoder_mt_update(
     coder: &mut lzma_stream_coder,
@@ -1040,17 +1050,17 @@ unsafe fn get_progress(
 ) {
     let mut mythread_i_1010: c_uint = 0;
     while if mythread_i_1010 != 0 {
-        mythread_mutex_unlock(::core::ptr::addr_of_mut!(coder.mutex));
+        mythread_mutex_unlock(::core::ptr::addr_of_mut!((*coder.shared).mutex));
         0
     } else {
-        mythread_mutex_lock(::core::ptr::addr_of_mut!(coder.mutex));
+        mythread_mutex_lock(::core::ptr::addr_of_mut!((*coder.shared).mutex));
         1
     } != 0
     {
         let mut mythread_j_1010: c_uint = 0;
         while mythread_j_1010 == 0 {
-            *progress_in = coder.progress_in;
-            *progress_out = coder.progress_out;
+            *progress_in = (*coder.shared).progress_in;
+            *progress_out = (*coder.shared).progress_out;
             let mut i: size_t = 0;
             while i < coder.threads_initialized as size_t {
                 let mut mythread_i_1015: c_uint = 0;
@@ -1086,18 +1096,24 @@ unsafe fn stream_encoder_mt_create_coder(
     if coder.is_null() {
         return core::ptr::null_mut();
     }
+    let shared = crate::alloc::internal_alloc_object::<stream_encoder_mt_shared>(allocator);
+    if shared.is_null() {
+        crate::alloc::internal_free(coder, allocator);
+        return core::ptr::null_mut();
+    }
+    if mythread_mutex_init(::core::ptr::addr_of_mut!((*shared).mutex)) != 0 {
+        crate::alloc::internal_free(shared, allocator);
+        crate::alloc::internal_free(coder, allocator);
+        return core::ptr::null_mut();
+    }
+    if mythread_cond_init(::core::ptr::addr_of_mut!((*shared).cond)) != 0 {
+        mythread_mutex_destroy(::core::ptr::addr_of_mut!((*shared).mutex));
+        crate::alloc::internal_free(shared, allocator);
+        crate::alloc::internal_free(coder, allocator);
+        return core::ptr::null_mut();
+    }
+    (*coder).shared = shared;
     (*next).set_coder(coder);
-    if mythread_mutex_init(::core::ptr::addr_of_mut!((*coder).mutex)) != 0 {
-        crate::alloc::internal_free(coder, allocator);
-        (*next).coder = None;
-        return core::ptr::null_mut();
-    }
-    if mythread_cond_init(::core::ptr::addr_of_mut!((*coder).cond)) != 0 {
-        mythread_mutex_destroy(::core::ptr::addr_of_mut!((*coder).mutex));
-        crate::alloc::internal_free(coder, allocator);
-        (*next).coder = None;
-        return core::ptr::null_mut();
-    }
     (*coder).filters[0].id = LZMA_VLI_UNKNOWN;
     (*coder).filters_cache[0].id = LZMA_VLI_UNKNOWN;
     (*coder).index_encoder = LZMA_NEXT_CODER_INIT;
@@ -1161,7 +1177,7 @@ unsafe fn stream_encoder_mt_prepare_threads(
         (*coder).threads = core::ptr::null_mut();
         (*coder).threads_max = 0;
         (*coder).threads_initialized = 0;
-        (*coder).threads_free = core::ptr::null_mut();
+        (*(*coder).shared).threads_free = core::ptr::null_mut();
         (*coder).threads =
             crate::alloc::internal_alloc_array::<worker_thread>(threads as size_t, allocator);
         if (*coder).threads.is_null() {
@@ -1262,9 +1278,9 @@ unsafe fn stream_encoder_mt_init(
         }
     }
     (*coder).sequence = SEQ_STREAM_HEADER;
-    (*coder).block_size = block_size as size_t;
+    (*(*coder).shared).block_size = block_size as size_t;
     (*coder).outbuf_alloc_size = outbuf_size_max as size_t;
-    (*coder).thread_error = LZMA_OK;
+    (*(*coder).shared).thread_error = LZMA_OK;
     (*coder).thr = core::ptr::null_mut();
     let ret__0: lzma_ret = stream_encoder_mt_prepare_threads(coder, allocator, options.threads);
     if ret__0 != LZMA_OK {
@@ -1304,13 +1320,14 @@ unsafe fn stream_encoder_mt_init(
     }
     (*coder).stream_flags.version = 0;
     (*coder).stream_flags.check = options.check;
+    (*(*coder).shared).check = options.check;
     let ret__3: lzma_ret = lzma_stream_header_encode(&(*coder).stream_flags, &mut (*coder).header);
     if ret__3 != LZMA_OK {
         return ret__3;
     }
     (*coder).header_pos = 0;
-    (*coder).progress_in = 0;
-    (*coder).progress_out = LZMA_STREAM_HEADER_SIZE as u64;
+    (*(*coder).shared).progress_in = 0;
+    (*(*coder).shared).progress_out = LZMA_STREAM_HEADER_SIZE as u64;
     LZMA_OK
 }
 pub unsafe fn lzma_stream_encoder_mt(strm: &mut lzma_stream, options: &lzma_mt) -> lzma_ret {

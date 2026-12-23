@@ -14,7 +14,9 @@ pub struct lzma_file_info_coder {
     pub file_size: u64,
     pub index_decoder: lzma_next_coder,
     pub index_remaining: lzma_vli,
-    pub this_index: *mut lzma_index,
+    /// The slot the Index decoder stores its result in. It is its own
+    /// allocation because that happens while this coder runs.
+    pub this_index: *mut *mut lzma_index,
     pub stream_padding: lzma_vli,
     pub combined_index: *mut lzma_index,
     pub dest_index: *mut *mut lzma_index,
@@ -262,7 +264,7 @@ unsafe fn file_info_decode(
                 let ret: lzma_ret = lzma_index_decoder_init(
                     ::core::ptr::addr_of_mut!(coder.index_decoder),
                     allocator,
-                    NonNull::from(&mut coder.this_index),
+                    NonNull::new_unchecked(coder.this_index),
                     coder.memlimit - memused,
                 );
                 if ret != LZMA_OK {
@@ -302,7 +304,7 @@ unsafe fn file_info_decode(
                     }
                     _ => return ret,
                 }
-                let seek_amount: u64 = lzma_index_total_size(c_ref(coder.this_index)) as u64
+                let seek_amount: u64 = lzma_index_total_size(c_ref(*coder.this_index)) as u64
                     + LZMA_STREAM_HEADER_SIZE as u64;
                 if coder.file_target_pos < seek_amount {
                     return LZMA_DATA_ERROR;
@@ -358,10 +360,11 @@ unsafe fn file_info_decode(
                 if ret != LZMA_OK {
                     return ret;
                 }
-                if lzma_index_stream_flags(&mut *coder.this_index, &coder.footer_flags) != LZMA_OK {
+                if lzma_index_stream_flags(&mut **coder.this_index, &coder.footer_flags) != LZMA_OK
+                {
                     return LZMA_PROG_ERROR;
                 }
-                if lzma_index_stream_padding(&mut *coder.this_index, coder.stream_padding)
+                if lzma_index_stream_padding(&mut **coder.this_index, coder.stream_padding)
                     != LZMA_OK
                 {
                     return LZMA_PROG_ERROR;
@@ -369,7 +372,7 @@ unsafe fn file_info_decode(
                 coder.stream_padding = 0;
                 if !coder.combined_index.is_null() {
                     let ret: lzma_ret = lzma_index_cat(
-                        &mut *coder.this_index,
+                        &mut **coder.this_index,
                         NonNull::new_unchecked(coder.combined_index),
                         allocator,
                     );
@@ -377,8 +380,8 @@ unsafe fn file_info_decode(
                         return ret;
                     }
                 }
-                coder.combined_index = coder.this_index;
-                coder.this_index = core::ptr::null_mut();
+                coder.combined_index = *coder.this_index;
+                *coder.this_index = core::ptr::null_mut();
                 if coder.file_target_pos == 0 {
                     *coder.dest_index = coder.combined_index;
                     coder.combined_index = core::ptr::null_mut();
@@ -406,8 +409,8 @@ unsafe fn file_info_decoder_memconfig(
     if !coder.combined_index.is_null() {
         combined_index_memusage = lzma_index_memused(c_ref(coder.combined_index));
     }
-    if !coder.this_index.is_null() {
-        this_index_memusage = lzma_index_memused(c_ref(coder.this_index));
+    if !(*coder.this_index).is_null() {
+        this_index_memusage = lzma_index_memused(c_ref(*coder.this_index));
     } else if coder.sequence == SEQ_INDEX_DECODE {
         let mut dummy: u64 = 0;
         if coder.index_decoder.memconfig(
@@ -428,7 +431,7 @@ unsafe fn file_info_decoder_memconfig(
         if new_memlimit < *memusage {
             return LZMA_MEMLIMIT_ERROR;
         }
-        if coder.this_index.is_null() && coder.sequence == SEQ_INDEX_DECODE {
+        if (*coder.this_index).is_null() && coder.sequence == SEQ_INDEX_DECODE {
             let idec_new_memlimit: u64 = new_memlimit - combined_index_memusage;
             let mut dummy1: u64 = 0;
             let mut dummy2: u64 = 0;
@@ -450,8 +453,11 @@ unsafe fn file_info_decoder_end(
     allocator: *const lzma_allocator,
 ) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.index_decoder), allocator);
-    if let Some(index) = NonNull::new(coder.this_index) {
-        lzma_index_end(index, allocator);
+    if !coder.this_index.is_null() {
+        if let Some(index) = NonNull::new(*coder.this_index) {
+            lzma_index_end(index, allocator);
+        }
+        crate::alloc::internal_free(coder.this_index, allocator);
     }
     if let Some(index) = NonNull::new(coder.combined_index) {
         lzma_index_end(index, allocator);
@@ -522,17 +528,21 @@ unsafe fn lzma_file_info_decoder_init(
         }
         (*next).set_coder(coder);
         (*coder).index_decoder = LZMA_NEXT_CODER_INIT;
-        (*coder).this_index = core::ptr::null_mut();
         (*coder).combined_index = core::ptr::null_mut();
+        (*coder).this_index = crate::alloc::internal_alloc_object::<*mut lzma_index>(allocator);
+        if (*coder).this_index.is_null() {
+            return LZMA_MEM_ERROR;
+        }
+        *(*coder).this_index = core::ptr::null_mut();
     }
     (*coder).sequence = SEQ_MAGIC_BYTES;
     (*coder).file_cur_pos = 0;
     (*coder).file_target_pos = 0;
     (*coder).file_size = file_size;
-    if let Some(index) = NonNull::new((*coder).this_index) {
+    if let Some(index) = NonNull::new(*(*coder).this_index) {
         lzma_index_end(index, allocator);
     }
-    (*coder).this_index = core::ptr::null_mut();
+    *(*coder).this_index = core::ptr::null_mut();
     if let Some(index) = NonNull::new((*coder).combined_index) {
         lzma_index_end(index, allocator);
     }

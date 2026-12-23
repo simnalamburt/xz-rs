@@ -7,7 +7,8 @@ pub struct lzma_stream_coder {
     pub sequence: stream_encoder_seq,
     pub block_encoder_is_initialized: bool,
     pub block_encoder: lzma_next_coder,
-    pub block_options: lzma_block,
+    /// Its own allocation: the Block coder writes to it while this coder runs.
+    pub block_options: *mut lzma_block,
     pub filters: [lzma_filter; 5],
     pub index_encoder: lzma_next_coder,
     pub index: *mut lzma_index,
@@ -31,16 +32,16 @@ unsafe fn block_encoder_init(
     coder: *mut lzma_stream_coder,
     allocator: *const lzma_allocator,
 ) -> lzma_ret {
-    (*coder).block_options.compressed_size = LZMA_VLI_UNKNOWN;
-    (*coder).block_options.uncompressed_size = LZMA_VLI_UNKNOWN;
-    let ret_: lzma_ret = lzma_block_header_size(&mut (*coder).block_options);
+    (*(*coder).block_options).compressed_size = LZMA_VLI_UNKNOWN;
+    (*(*coder).block_options).uncompressed_size = LZMA_VLI_UNKNOWN;
+    let ret_: lzma_ret = lzma_block_header_size(&mut *(*coder).block_options);
     if ret_ != LZMA_OK {
         return ret_;
     }
     lzma_block_encoder_init(
         ::core::ptr::addr_of_mut!((*coder).block_encoder),
         allocator,
-        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*coder).block_options)),
+        NonNull::new_unchecked((*coder).block_options),
     )
 }
 unsafe fn stream_encode(
@@ -105,6 +106,8 @@ unsafe fn stream_encode(
                     }
                     coder.sequence = SEQ_INDEX_ENCODE;
                 } else {
+                    (*coder.block_options).filters =
+                        ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter;
                     if !coder.block_encoder_is_initialized {
                         let ret__0: lzma_ret = block_encoder_init(coder, allocator);
                         if ret__0 != LZMA_OK {
@@ -112,11 +115,11 @@ unsafe fn stream_encode(
                         }
                     }
                     coder.block_encoder_is_initialized = false;
-                    if lzma_block_header_encode(&coder.block_options, &mut coder.buffer) != LZMA_OK
+                    if lzma_block_header_encode(&*coder.block_options, &mut coder.buffer) != LZMA_OK
                     {
                         return LZMA_PROG_ERROR;
                     }
-                    coder.buffer_size = coder.block_options.header_size as size_t;
+                    coder.buffer_size = (*coder.block_options).header_size as size_t;
                     coder.sequence = SEQ_BLOCK_HEADER;
                 }
             }
@@ -135,12 +138,12 @@ unsafe fn stream_encode(
                     return ret;
                 }
                 let unpadded_size: lzma_vli =
-                    lzma_block_unpadded_size(&coder.block_options) as lzma_vli;
+                    lzma_block_unpadded_size(&*coder.block_options) as lzma_vli;
                 let ret__1: lzma_ret = lzma_index_append(
                     &mut *coder.index,
                     allocator,
                     unpadded_size,
-                    coder.block_options.uncompressed_size,
+                    (*coder.block_options).uncompressed_size,
                 );
                 if ret__1 != LZMA_OK {
                     return ret__1;
@@ -167,7 +170,7 @@ unsafe fn stream_encode(
                 let mut stream_flags = MaybeUninit::<lzma_stream_flags>::zeroed().assume_init();
                 stream_flags.version = 0;
                 stream_flags.backward_size = lzma_index_size(c_ref(coder.index));
-                stream_flags.check = coder.block_options.check;
+                stream_flags.check = (*coder.block_options).check;
                 if lzma_stream_footer_encode(
                     &stream_flags,
                     coder.buffer.subarray_mut::<0, STREAM_HEADER_SIZE>(),
@@ -193,18 +196,18 @@ unsafe fn stream_encoder_end(coder: &mut lzma_stream_coder, allocator: *const lz
         ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter,
         allocator,
     );
+    crate::alloc::internal_free(coder.block_options, allocator);
 }
 #[inline(always)]
 unsafe fn stream_encoder_update_before_block(
     coder: *mut lzma_stream_coder,
     allocator: *const lzma_allocator,
     temp_ptr: *mut lzma_filter,
-    filters_ptr: *mut lzma_filter,
 ) -> lzma_ret {
     (*coder).block_encoder_is_initialized = false;
-    (*coder).block_options.filters = temp_ptr;
+    (*(*coder).block_options).filters = temp_ptr;
     let ret = block_encoder_init(coder, allocator);
-    (*coder).block_options.filters = filters_ptr;
+    (*(*coder).block_options).filters = core::ptr::null_mut();
     if ret != LZMA_OK {
         return ret;
     }
@@ -241,7 +244,7 @@ unsafe fn stream_encoder_update(
         return ret_;
     }
     let ret = if coder.sequence <= SEQ_BLOCK_INIT {
-        stream_encoder_update_before_block(coder, allocator, temp_ptr, filters_ptr)
+        stream_encoder_update_before_block(coder, allocator, temp_ptr)
     } else if coder.sequence <= SEQ_BLOCK_ENCODE {
         stream_encoder_update_mid_block(coder, allocator, filters, reversed_filters)
     } else {
@@ -317,10 +320,14 @@ unsafe fn stream_encoder_init(
         (*coder).block_encoder = LZMA_NEXT_CODER_INIT;
         (*coder).index_encoder = LZMA_NEXT_CODER_INIT;
         (*coder).index = core::ptr::null_mut();
+        (*coder).block_options = crate::alloc::internal_alloc_object::<lzma_block>(allocator);
+        if (*coder).block_options.is_null() {
+            return LZMA_MEM_ERROR;
+        }
     }
     (*coder).sequence = SEQ_STREAM_HEADER;
-    (*coder).block_options.version = 0;
-    (*coder).block_options.check = check;
+    (*(*coder).block_options).version = 0;
+    (*(*coder).block_options).check = check;
     if let Some(index) = NonNull::new((*coder).index) {
         lzma_index_end(index, allocator);
     }
