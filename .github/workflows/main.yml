@@ -83,29 +83,17 @@ jobs:
       if: matrix.rust == '1.88'
       run: |
         cp Cargo.lock.msrv Cargo.lock
-    - run: |
-        cargo test
-        cargo clean -p xz -p liblzma-sys
-    - run: |
-        cargo test -p xz-sys --features parallel
-        cargo clean -p xz-sys -p liblzma-sys
-    - run: |
-        cargo test --features parallel
-        cargo clean -p xz -p liblzma-sys
-    - run: |
-        cargo test --no-default-features --features xz-sys
-        cargo clean -p xz -p xz-sys
-    - run: |
-        cargo test --no-default-features --features liblzma-sys
-        cargo clean -p xz -p liblzma-sys
+    # Join the commands of a step with `&&`. On Windows, GitHub's PowerShell steps only report the
+    # exit code of the last command, so a `cargo clean` on its own line hides a failed test.
+    - run: cargo test && cargo clean -p xz -p liblzma-sys
+    - run: cargo test -p xz-sys --features parallel && cargo clean -p xz-sys -p liblzma-sys
+    - run: cargo test --features parallel && cargo clean -p xz -p liblzma-sys
+    - run: cargo test --no-default-features --features xz-sys && cargo clean -p xz -p xz-sys
+    - run: cargo test --no-default-features --features liblzma-sys && cargo clean -p xz -p liblzma-sys
     # thin-lto and fat-lto feature required use clang as a linker, but linux default linker is gcc. so exclude thin-lto and fat-lto.
-    - run: |
-        cargo test --no-default-features --features liblzma-sys,parallel,static
-        cargo clean -p xz -p liblzma-sys
+    - run: cargo test --no-default-features --features liblzma-sys,parallel,static && cargo clean -p xz -p liblzma-sys
       if: ${{ startsWith(matrix.os, 'ubuntu') }}
-    - run: |
-        cargo run --manifest-path systest/Cargo.toml --no-default-features --features xz-sys
-        cargo clean -p xz-sys
+    - run: cargo run --manifest-path systest/Cargo.toml --no-default-features --features xz-sys && cargo clean -p xz-sys
       if: matrix.static == 'yes'
 
 
