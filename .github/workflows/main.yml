@@ -62,6 +62,9 @@ jobs:
       if: matrix.target == 'i686-pc-windows-gnu'
       run: |
         /c/msys64/usr/bin/pacman -Sy --noconfirm --needed mingw-w64-i686-gcc
+        # rustc runs the first dlltool on PATH for build scripts too, and this one cannot make
+        # x86_64 import libraries. The runner's own dlltool can.
+        rm /c/msys64/mingw32/bin/dlltool.exe
         cygpath -w /c/msys64/mingw32/bin >> "$GITHUB_PATH"
       shell: bash
     - uses: Swatinem/rust-cache@v2
