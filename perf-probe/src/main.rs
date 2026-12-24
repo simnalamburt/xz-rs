@@ -27,8 +27,7 @@ use liblzma_sys::{
 use xz_core::alloc::{c_allocator, rust_allocator};
 #[cfg(feature = "xz-core")]
 use xz_core::common::{
-    easy_buffer_encoder::lzma_easy_buffer_encode, index::lzma_index_end,
-    index_decoder::lzma_index_buffer_decode, stream_buffer_decoder::lzma_stream_buffer_decode,
+    easy_buffer_encoder::lzma_easy_buffer_encode, stream_buffer_decoder::lzma_stream_buffer_decode,
     stream_buffer_encoder::lzma_stream_buffer_bound,
 };
 #[cfg(feature = "xz-core")]
@@ -631,6 +630,38 @@ unsafe fn lzma_crc32(buf: *const u8, size: usize, crc: u32) -> u32 {
 #[cfg(feature = "xz-core")]
 unsafe fn lzma_crc64(buf: *const u8, size: usize, crc: u64) -> u64 {
     xz_core::check::crc64_fast::crc64(unsafe { core::slice::from_raw_parts(buf, size) }, crc)
+}
+
+/// xz-core takes the slot for the Index by reference; the other two backends take a
+/// pointer. This keeps one shape for the shared code below.
+#[cfg(feature = "xz-core")]
+unsafe fn lzma_index_buffer_decode(
+    i: *mut *mut BackendIndex,
+    memlimit: &mut u64,
+    allocator: *const xz_core::types::lzma_allocator,
+    input: *const u8,
+    in_pos: &mut usize,
+    in_size: usize,
+) -> xz_core::types::lzma_ret {
+    unsafe {
+        // The caller leaves the slot uninitialised, which `&mut` may not cover.
+        i.write(ptr::null_mut());
+        xz_core::common::index_decoder::lzma_index_buffer_decode(
+            &mut *i, memlimit, allocator, input, in_pos, in_size,
+        )
+    }
+}
+
+/// xz-core takes a non-null pointer to the Index it frees; the other two
+/// backends take a nullable one.
+#[cfg(feature = "xz-core")]
+unsafe fn lzma_index_end(i: *mut BackendIndex, allocator: *const xz_core::types::lzma_allocator) {
+    unsafe {
+        xz_core::common::index::lzma_index_end(
+            ptr::NonNull::new(i).expect("index_buffer_decode returned no Index"),
+            allocator,
+        )
+    }
 }
 
 /// xz-core takes the Index by reference; the other two backends take a bare
