@@ -10,6 +10,8 @@ type worker_thread = worker_thread_s;
 #[repr(C)]
 struct worker_thread_s {
     pub state: worker_state,
+    /// Set by the worker when it fails. See [`worker_error`].
+    pub error_occurred: bool,
     pub in_0: *mut u8,
     pub in_alloc_size: size_t,
     pub in_size: size_t,
@@ -60,7 +62,10 @@ struct stream_encoder_mt_shared {
     block_size: size_t,
     check: lzma_check,
     thread_error: lzma_ret,
+    /// Stack of workers that wait for a new Block. A worker is on it from when it
+    /// is done with everything here until `get_thread` takes it.
     threads_free: *mut worker_thread,
+    threads_free_count: u32,
     progress_in: u64,
     progress_out: u64,
     mutex: mythread_mutex,
@@ -97,6 +102,8 @@ pub const THR_STOP: worker_state = 3;
 pub const THR_FINISH: worker_state = 2;
 pub const BLOCK_SIZE_MAX: c_ulonglong = UINT64_MAX.wrapping_div(LZMA_THREADS_MAX as u64);
 unsafe fn worker_error(thr: *mut worker_thread, ret: lzma_ret) {
+    debug_assert!(ret != LZMA_OK);
+    debug_assert!(ret != LZMA_STREAM_END);
     let mut mythread_i_207: c_uint = 0;
     while if mythread_i_207 != 0 {
         mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*thr).shared).mutex));
@@ -116,6 +123,17 @@ unsafe fn worker_error(thr: *mut worker_thread, ret: lzma_ret) {
         }
         mythread_i_207 = 1;
     }
+    // The main thread may still be passing input to this worker, so stay off the
+    // stack of free workers until it has seen the error.
+    mythread_mutex_lock(::core::ptr::addr_of_mut!((*thr).mutex));
+    (*thr).error_occurred = true;
+    while (*thr).state < THR_STOP {
+        mythread_cond_wait(
+            ::core::ptr::addr_of_mut!((*thr).cond),
+            ::core::ptr::addr_of_mut!((*thr).mutex),
+        );
+    }
+    mythread_mutex_unlock(::core::ptr::addr_of_mut!((*thr).mutex));
 }
 unsafe fn worker_encode(
     thr: *mut worker_thread,
@@ -313,20 +331,15 @@ unsafe extern "C" fn worker_start(thr_ptr: *mut c_void) -> *mut c_void {
         {
             let mut mythread_j_370: c_uint = 0;
             while mythread_j_370 == 0 {
-                loop {
-                    if (*thr).state == THR_STOP {
-                        (*thr).state = THR_IDLE;
-                        mythread_cond_signal(::core::ptr::addr_of_mut!((*thr).cond));
-                    }
-                    state = (*thr).state;
-                    if state != THR_IDLE {
-                        break;
-                    }
+                // THR_STOP leaves this loop too: the worker has to go back to
+                // the stack of free workers.
+                while (*thr).state == THR_IDLE {
                     mythread_cond_wait(
                         ::core::ptr::addr_of_mut!((*thr).cond),
                         ::core::ptr::addr_of_mut!((*thr).mutex),
                     );
                 }
+                state = (*thr).state;
                 mythread_j_370 = 1;
             }
             mythread_i_370 = 1;
@@ -335,6 +348,8 @@ unsafe extern "C" fn worker_start(thr_ptr: *mut c_void) -> *mut c_void {
         if state <= THR_FINISH {
             state = worker_encode(thr, ::core::ptr::addr_of_mut!(out_pos), state);
         }
+        debug_assert!(state != THR_IDLE);
+        debug_assert!(state != THR_RUN);
         if state == THR_EXIT {
             break;
         }
@@ -351,7 +366,6 @@ unsafe extern "C" fn worker_start(thr_ptr: *mut c_void) -> *mut c_void {
             while mythread_j_401 == 0 {
                 if (*thr).state != THR_EXIT {
                     (*thr).state = THR_IDLE;
-                    mythread_cond_signal(::core::ptr::addr_of_mut!((*thr).cond));
                 }
                 mythread_j_401 = 1;
             }
@@ -378,6 +392,7 @@ unsafe extern "C" fn worker_start(thr_ptr: *mut c_void) -> *mut c_void {
                 (*thr).progress_out = 0;
                 (*thr).next = (*(*thr).shared).threads_free;
                 (*(*thr).shared).threads_free = thr;
+                (*(*thr).shared).threads_free_count += 1;
                 mythread_cond_signal(::core::ptr::addr_of_mut!((*(*thr).shared).cond));
                 mythread_j_408 = 1;
             }
@@ -415,10 +430,12 @@ unsafe fn threads_stop(coder: *mut lzma_stream_coder, wait_for_threads: bool) {
         {
             let mut mythread_j_449: c_uint = 0;
             while mythread_j_449 == 0 {
-                (*(*coder).threads.offset(i as isize)).state = THR_STOP;
-                mythread_cond_signal(::core::ptr::addr_of_mut!(
-                    (*(*coder).threads.offset(i as isize)).cond
-                ));
+                if (*(*coder).threads.offset(i as isize)).state != THR_IDLE {
+                    (*(*coder).threads.offset(i as isize)).state = THR_STOP;
+                    mythread_cond_signal(::core::ptr::addr_of_mut!(
+                        (*(*coder).threads.offset(i as isize)).cond
+                    ));
+                }
                 mythread_j_449 = 1;
             }
             mythread_i_449 = 1;
@@ -428,35 +445,17 @@ unsafe fn threads_stop(coder: *mut lzma_stream_coder, wait_for_threads: bool) {
     if !wait_for_threads {
         return;
     }
-    let mut i_0: u32 = 0;
-    while i_0 < (*coder).threads_initialized {
-        let mut mythread_i_460: c_uint = 0;
-        while if mythread_i_460 != 0 {
-            mythread_mutex_unlock(::core::ptr::addr_of_mut!(
-                (*(*coder).threads.offset(i_0 as isize)).mutex
-            ));
-            0
-        } else {
-            mythread_mutex_lock(::core::ptr::addr_of_mut!(
-                (*(*coder).threads.offset(i_0 as isize)).mutex
-            ));
-            1
-        } != 0
-        {
-            let mut mythread_j_460: c_uint = 0;
-            while mythread_j_460 == 0 {
-                while (*(*coder).threads.offset(i_0 as isize)).state != THR_IDLE {
-                    mythread_cond_wait(
-                        ::core::ptr::addr_of_mut!((*(*coder).threads.offset(i_0 as isize)).cond),
-                        ::core::ptr::addr_of_mut!((*(*coder).threads.offset(i_0 as isize)).mutex),
-                    );
-                }
-                mythread_j_460 = 1;
-            }
-            mythread_i_460 = 1;
-        }
-        i_0 += 1;
+    // A worker sets THR_IDLE before it is done with `shared`, so wait until all of
+    // them are back on the stack.
+    let shared = (*coder).shared;
+    mythread_mutex_lock(::core::ptr::addr_of_mut!((*shared).mutex));
+    while (*shared).threads_free_count < (*coder).threads_initialized {
+        mythread_cond_wait(
+            ::core::ptr::addr_of_mut!((*shared).cond),
+            ::core::ptr::addr_of_mut!((*shared).mutex),
+        );
     }
+    mythread_mutex_unlock(::core::ptr::addr_of_mut!((*shared).mutex));
 }
 unsafe fn threads_end(coder: *mut lzma_stream_coder, allocator: *const lzma_allocator) {
     let mut i: u32 = 0;
@@ -572,6 +571,7 @@ unsafe fn get_thread(coder: *mut lzma_stream_coder, allocator: *const lzma_alloc
             if !(*(*coder).shared).threads_free.is_null() {
                 (*coder).thr = (*(*coder).shared).threads_free;
                 (*(*coder).shared).threads_free = (*(*(*coder).shared).threads_free).next;
+                (*(*coder).shared).threads_free_count -= 1;
             }
             mythread_j_560 = 1;
         }
@@ -598,6 +598,7 @@ unsafe fn get_thread(coder: *mut lzma_stream_coder, allocator: *const lzma_alloc
         let mut mythread_j_578: c_uint = 0;
         while mythread_j_578 == 0 {
             (*(*coder).thr).state = THR_RUN;
+            (*(*coder).thr).error_occurred = false;
             (*(*coder).thr).in_size = 0;
             (*(*coder).thr).outbuf = lzma_outq_get_buf(
                 ::core::ptr::addr_of_mut!((*coder).outq),
@@ -658,7 +659,7 @@ unsafe fn stream_encode_in(
         {
             let mut mythread_j_628: c_uint = 0;
             while mythread_j_628 == 0 {
-                if (*(*coder).thr).state == THR_IDLE {
+                if (*(*coder).thr).error_occurred {
                     block_error = true;
                 } else {
                     (*(*coder).thr).in_size = thr_in_size;
@@ -689,6 +690,8 @@ unsafe fn stream_encode_in(
                 }
                 mythread_i_649 = 1;
             }
+            debug_assert!(ret_0 != LZMA_OK);
+            debug_assert!(ret_0 != LZMA_STREAM_END);
             return ret_0;
         }
         if finish {
@@ -1120,6 +1123,7 @@ unsafe fn stream_encoder_mt_create_coder(
         crate::alloc::internal_free(coder, allocator);
         return core::ptr::null_mut();
     }
+    (*shared).block_size = 0;
     (*coder).shared = shared;
     (*next).set_coder(coder);
     (*coder).filters[0].id = LZMA_VLI_UNKNOWN;
@@ -1174,18 +1178,23 @@ impl NextCoder for lzma_stream_coder {
     }
 }
 
+/// Waits until the workers of the previous use have stopped, and keeps them unless
+/// `threads` or `block_size` changed: each has an input buffer of `block_size`
+/// bytes. Workers reach `shared`, so nothing in it may change before this.
 #[inline(never)]
 unsafe fn stream_encoder_mt_prepare_threads(
     coder: *mut lzma_stream_coder,
     allocator: *const lzma_allocator,
     threads: u32,
+    block_size: size_t,
 ) -> lzma_ret {
-    if (*coder).threads_max != threads {
+    if (*coder).threads_max != threads || (*(*coder).shared).block_size != block_size {
         threads_end(coder, allocator);
         (*coder).threads = core::ptr::null_mut();
         (*coder).threads_max = 0;
         (*coder).threads_initialized = 0;
         (*(*coder).shared).threads_free = core::ptr::null_mut();
+        (*(*coder).shared).threads_free_count = 0;
         (*coder).threads =
             crate::alloc::internal_alloc_array::<worker_thread>(threads as size_t, allocator);
         if (*coder).threads.is_null() {
@@ -1285,15 +1294,16 @@ unsafe fn stream_encoder_mt_init(
             return LZMA_MEM_ERROR;
         }
     }
+    let ret__0: lzma_ret =
+        stream_encoder_mt_prepare_threads(coder, allocator, options.threads, block_size as size_t);
+    if ret__0 != LZMA_OK {
+        return ret__0;
+    }
     (*coder).sequence = SEQ_STREAM_HEADER;
     (*(*coder).shared).block_size = block_size as size_t;
     (*coder).outbuf_alloc_size = outbuf_size_max as size_t;
     (*(*coder).shared).thread_error = LZMA_OK;
     (*coder).thr = core::ptr::null_mut();
-    let ret__0: lzma_ret = stream_encoder_mt_prepare_threads(coder, allocator, options.threads);
-    if ret__0 != LZMA_OK {
-        return ret__0;
-    }
     let ret__1: lzma_ret = lzma_outq_init(
         ::core::ptr::addr_of_mut!((*coder).outq),
         allocator,
