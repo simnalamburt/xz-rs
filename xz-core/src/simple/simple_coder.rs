@@ -1,3 +1,4 @@
+use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::types::*;
 
 unsafe fn copy_or_code(
@@ -163,19 +164,19 @@ unsafe fn simple_coder_end(coder: &mut lzma_simple_coder, allocator: *const lzma
 unsafe fn simple_coder_update(
     coder: &mut lzma_simple_coder,
     allocator: *const lzma_allocator,
-    _filters_null: *const lzma_filter,
-    reversed_filters: *const lzma_filter,
+    _filters_null: FilterChain<'_>,
+    reversed_filters: FilterChain<'_>,
 ) -> lzma_ret {
     lzma_next_filter_update(
         ::core::ptr::addr_of_mut!(coder.next),
         allocator,
-        reversed_filters.offset(1),
+        reversed_filters.rest(),
     )
 }
 pub(crate) unsafe fn lzma_simple_coder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
     filter: lzma_simple_filter_function,
     simple_size: size_t,
     unfiltered_max: size_t,
@@ -204,8 +205,8 @@ pub(crate) unsafe fn lzma_simple_coder_init(
             }
         }
     }
-    if !(*filters).options.is_null() {
-        let simple: *const lzma_options_bcj = (*filters).options as *const lzma_options_bcj;
+    if !filters.first().options.is_null() {
+        let simple: *const lzma_options_bcj = filters.first().options as *const lzma_options_bcj;
         (*coder).now_pos = (*simple).start_offset;
         if (*coder).now_pos & (alignment - 1) != 0 {
             return LZMA_OPTIONS_ERROR;
@@ -221,7 +222,7 @@ pub(crate) unsafe fn lzma_simple_coder_init(
     lzma_next_filter_init(
         ::core::ptr::addr_of_mut!((*coder).next),
         allocator,
-        filters.offset(1),
+        filters.rest(),
     )
 }
 impl NextCoder for lzma_simple_coder {
@@ -249,8 +250,8 @@ impl NextCoder for lzma_simple_coder {
     unsafe fn update(
         &mut self,
         allocator: *const lzma_allocator,
-        filters: *const lzma_filter,
-        reversed_filters: *const lzma_filter,
+        filters: FilterChain<'_>,
+        reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {
         simple_coder_update(self, allocator, filters, reversed_filters)
     }

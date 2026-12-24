@@ -1,3 +1,4 @@
+use crate::common::filter_chain::FilterChain;
 use crate::types::*;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
@@ -130,14 +131,16 @@ unsafe fn stream_decode(
                 let ret: lzma_ret =
                     lzma_block_header_decode(&mut *coder.block_options, allocator, &coder.buffer);
                 if ret != LZMA_OK {
-                    lzma_filters_free(filters_ptr, allocator);
+                    lzma_filters_free(NonNull::new_unchecked(filters_ptr), allocator);
                     (*coder.block_options).filters = core::ptr::null_mut();
                     return ret;
                 }
 
                 (*coder.block_options).ignore_check = coder.ignore_check as lzma_bool;
 
-                let memusage: u64 = lzma_raw_decoder_memusage(filters_ptr) as u64;
+                let memusage: u64 = lzma_raw_decoder_memusage(FilterChain::from_ptr(
+                    NonNull::new_unchecked(filters_ptr),
+                )) as u64;
                 let ret = if memusage == UINT64_MAX {
                     LZMA_OPTIONS_ERROR
                 } else {
@@ -153,7 +156,7 @@ unsafe fn stream_decode(
                     }
                 };
 
-                lzma_filters_free(filters_ptr, allocator);
+                lzma_filters_free(NonNull::new_unchecked(filters_ptr), allocator);
                 (*coder.block_options).filters = core::ptr::null_mut();
                 if ret != LZMA_OK {
                     return ret;
@@ -185,8 +188,11 @@ unsafe fn stream_decode(
                 if *in_pos >= in_size {
                     return LZMA_OK;
                 }
-                let ret: lzma_ret =
-                    lzma_index_hash_decode(&mut *coder.index_hash, input, in_pos, in_size);
+                let ret: lzma_ret = lzma_index_hash_decode(
+                    &mut *coder.index_hash,
+                    c_slice(input, in_size),
+                    c_mut(in_pos),
+                );
                 if ret != LZMA_STREAM_END {
                     return ret;
                 }

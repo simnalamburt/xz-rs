@@ -1,4 +1,6 @@
+use crate::buffer::OutBuf;
 use crate::common::block_buffer_encoder::{lzma_block_buffer_bound64, lzma_block_uncomp_encode};
+use crate::common::filter_chain::FilterChain;
 use crate::common::filter_encoder::lzma_mt_block_size;
 use crate::common::outqueue::lzma_outq_memusage;
 use crate::types::*;
@@ -274,9 +276,13 @@ unsafe fn worker_encode(
             ret = lzma_block_uncomp_encode(
                 &mut (*thr).block_options,
                 core::slice::from_raw_parts((*thr).in_0, in_size),
-                NonNull::new_unchecked(::core::ptr::addr_of_mut!((*(*thr).outbuf).buf) as *mut u8),
+                OutBuf::from_raw(
+                    NonNull::new_unchecked(
+                        ::core::ptr::addr_of_mut!((*(*thr).outbuf).buf) as *mut u8
+                    ),
+                    out_size,
+                ),
                 &mut *out_pos,
-                out_size,
             );
             if ret != LZMA_OK {
                 worker_error(thr, LZMA_PROG_ERROR);
@@ -379,7 +385,7 @@ unsafe extern "C" fn worker_start(thr_ptr: *mut c_void) -> *mut c_void {
         }
     }
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!((*thr).filters) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*thr).filters).cast()),
         worker_allocator(thr),
     );
     mythread_mutex_destroy(::core::ptr::addr_of_mut!((*thr).mutex));
@@ -542,8 +548,10 @@ unsafe fn get_thread(coder: *mut lzma_stream_coder, allocator: *const lzma_alloc
     }
     if (*coder).filters_cache[0].id == LZMA_VLI_UNKNOWN {
         let ret__0: lzma_ret = lzma_filters_copy(
-            ::core::ptr::addr_of_mut!((*coder).filters) as *mut lzma_filter,
-            ::core::ptr::addr_of_mut!((*coder).filters_cache) as *mut lzma_filter,
+            FilterChain::from_ptr(NonNull::new_unchecked(
+                ::core::ptr::addr_of_mut!((*coder).filters).cast(),
+            )),
+            NonNull::new_unchecked(::core::ptr::addr_of_mut!((*coder).filters_cache).cast()),
             allocator,
         );
         if ret__0 != LZMA_OK {
@@ -596,7 +604,7 @@ unsafe fn get_thread(coder: *mut lzma_stream_coder, allocator: *const lzma_alloc
                 core::ptr::null_mut(),
             );
             lzma_filters_free(
-                ::core::ptr::addr_of_mut!((*(*coder).thr).filters) as *mut lzma_filter,
+                NonNull::new_unchecked(::core::ptr::addr_of_mut!((*(*coder).thr).filters).cast()),
                 allocator,
             );
             core::ptr::copy_nonoverlapping(
@@ -953,11 +961,11 @@ unsafe fn stream_encoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const
     threads_end(coder, allocator);
     lzma_outq_end(::core::ptr::addr_of_mut!(coder.outq), allocator);
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!(coder.filters).cast()),
         allocator,
     );
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!(coder.filters_cache) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!(coder.filters_cache).cast()),
         allocator,
     );
     lzma_next_end(::core::ptr::addr_of_mut!(coder.index_encoder), allocator);
@@ -971,8 +979,8 @@ unsafe fn stream_encoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const
 unsafe fn stream_encoder_mt_update(
     coder: &mut lzma_stream_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter,
-    _reversed_filters: *const lzma_filter,
+    filters: FilterChain<'_>,
+    _reversed_filters: FilterChain<'_>,
 ) -> lzma_ret {
     if coder.sequence > SEQ_BLOCK {
         return LZMA_PROG_ERROR;
@@ -989,18 +997,18 @@ unsafe fn stream_encoder_mt_update(
     }; 5];
     let ret_: lzma_ret = lzma_filters_copy(
         filters,
-        ::core::ptr::addr_of_mut!(temp) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!(temp).cast()),
         allocator,
     );
     if ret_ != LZMA_OK {
         return ret_;
     }
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!(coder.filters).cast()),
         allocator,
     );
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!(coder.filters_cache) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!(coder.filters_cache).cast()),
         allocator,
     );
     core::ptr::copy_nonoverlapping(
@@ -1010,23 +1018,24 @@ unsafe fn stream_encoder_mt_update(
     );
     LZMA_OK
 }
-unsafe fn get_options(
-    options: &lzma_mt,
-    opt_easy: *mut lzma_options_easy,
-    filters: *mut *const lzma_filter,
+#[inline(always)]
+unsafe fn get_options<'a>(
+    options: &'a lzma_mt,
+    opt_easy: &'a mut lzma_options_easy,
+    filters: &mut FilterChain<'a>,
     block_size: *mut u64,
     outbuf_size_max: *mut u64,
 ) -> lzma_ret {
     if options.flags != 0 || options.threads == 0 || options.threads > LZMA_THREADS_MAX {
         return LZMA_OPTIONS_ERROR;
     }
-    if !options.filters.is_null() {
-        *filters = options.filters;
+    if let Some(chain) = FilterChain::from_nullable(options.filters) {
+        *filters = chain;
     } else {
-        if lzma_easy_preset(c_mut(opt_easy), options.preset) {
+        if lzma_easy_preset(opt_easy, options.preset) {
             return LZMA_OPTIONS_ERROR;
         }
-        *filters = ::core::ptr::addr_of_mut!((*opt_easy).filters) as *mut lzma_filter;
+        *filters = FilterChain::from_ptr(NonNull::from(&opt_easy.filters).cast());
     }
     if options.block_size > 0 {
         *block_size = options.block_size;
@@ -1158,8 +1167,8 @@ impl NextCoder for lzma_stream_coder {
     unsafe fn update(
         &mut self,
         allocator: *const lzma_allocator,
-        filters: *const lzma_filter,
-        reversed_filters: *const lzma_filter,
+        filters: FilterChain<'_>,
+        reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {
         stream_encoder_mt_update(self, allocator, filters, reversed_filters)
     }
@@ -1243,13 +1252,13 @@ unsafe fn stream_encoder_mt_init(
             reserved_ptr2: core::ptr::null_mut(),
         },
     };
-    let mut filters: *const lzma_filter = core::ptr::null();
+    let mut filters = FilterChain::EMPTY;
     let mut block_size: u64 = 0;
     let mut outbuf_size_max: u64 = 0;
     let ret_: lzma_ret = get_options(
         options,
-        ::core::ptr::addr_of_mut!(easy),
-        ::core::ptr::addr_of_mut!(filters),
+        &mut easy,
+        &mut filters,
         ::core::ptr::addr_of_mut!(block_size),
         ::core::ptr::addr_of_mut!(outbuf_size_max),
     );
@@ -1295,16 +1304,16 @@ unsafe fn stream_encoder_mt_init(
     }
     (*coder).timeout = options.timeout;
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!((*coder).filters) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*coder).filters).cast()),
         allocator,
     );
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!((*coder).filters_cache) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*coder).filters_cache).cast()),
         allocator,
     );
     let ret__2: lzma_ret = lzma_filters_copy(
         filters,
-        ::core::ptr::addr_of_mut!((*coder).filters) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*coder).filters).cast()),
         allocator,
     );
     if ret__2 != LZMA_OK {
@@ -1382,13 +1391,13 @@ pub unsafe fn lzma_stream_encoder_mt_memusage(options: &lzma_mt) -> u64 {
             reserved_ptr2: core::ptr::null_mut(),
         },
     };
-    let mut filters: *const lzma_filter = core::ptr::null();
+    let mut filters = FilterChain::EMPTY;
     let mut block_size: u64 = 0;
     let mut outbuf_size_max: u64 = 0;
     if get_options(
         options,
-        ::core::ptr::addr_of_mut!(easy),
-        ::core::ptr::addr_of_mut!(filters),
+        &mut easy,
+        &mut filters,
         ::core::ptr::addr_of_mut!(block_size),
         ::core::ptr::addr_of_mut!(outbuf_size_max),
     ) != LZMA_OK

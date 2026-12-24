@@ -1,3 +1,4 @@
+use crate::buffer::OutBuf;
 use crate::common::index::{lzma_index_block_count, lzma_index_iter_init, lzma_index_iter_next};
 use crate::types::*;
 use core::ptr::NonNull;
@@ -29,20 +30,69 @@ unsafe fn index_encode(
     out_size: size_t,
     _action: lzma_action,
 ) -> lzma_ret {
-    let out_start: size_t = *out_pos;
-    let mut ret: lzma_ret = LZMA_OK;
-    while *out_pos < out_size {
-        match coder.sequence {
-            0 => {
-                *out.add(*out_pos) = INDEX_INDICATOR;
-                *out_pos += 1;
-                coder.sequence = SEQ_COUNT;
-                continue;
+    // While encoding, the position is a local, which can stay in a register.
+    let mut pos: size_t = *out_pos;
+    let ret = 'encode: {
+        let out_pos = &mut pos;
+        let out_start: size_t = *out_pos;
+        let mut ret: lzma_ret = LZMA_OK;
+        while *out_pos < out_size {
+            match coder.sequence {
+                0 => {
+                    *out.add(*out_pos) = INDEX_INDICATOR;
+                    *out_pos += 1;
+                    coder.sequence = SEQ_COUNT;
+                    continue;
+                }
+                1 => {
+                    let count: lzma_vli = lzma_index_block_count(c_ref(coder.index)) as lzma_vli;
+                    ret = lzma_vli_encode(
+                        count,
+                        Some(&mut coder.pos),
+                        c_slice_mut(out, out_size),
+                        c_mut(out_pos),
+                    );
+                    if ret != LZMA_STREAM_END {
+                        break;
+                    }
+                    ret = LZMA_OK;
+                    coder.pos = 0;
+                    coder.sequence = SEQ_NEXT;
+                    continue;
+                }
+                4 => {
+                    if lzma_index_iter_next(&mut coder.iter, LZMA_INDEX_ITER_BLOCK) != 0 {
+                        coder.pos = lzma_index_padding_size(c_ref(coder.index)) as size_t;
+                        coder.sequence = SEQ_PADDING;
+                        continue;
+                    } else {
+                        coder.sequence = SEQ_UNPADDED;
+                    }
+                }
+                2 | 3 => {}
+                5 => {
+                    if coder.pos > 0 {
+                        coder.pos -= 1;
+                        *out.add(*out_pos) = 0;
+                        *out_pos += 1;
+                        continue;
+                    } else {
+                        coder.crc32 =
+                            lzma_crc32(out.add(out_start), *out_pos - out_start, coder.crc32);
+                        coder.sequence = SEQ_CRC32;
+                    }
+                }
+                6 => {}
+                _ => break 'encode LZMA_PROG_ERROR,
             }
-            1 => {
-                let count: lzma_vli = lzma_index_block_count(c_ref(coder.index)) as lzma_vli;
+            if coder.sequence == SEQ_UNPADDED || coder.sequence == SEQ_UNCOMPRESSED {
+                let size: lzma_vli = if coder.sequence == SEQ_UNPADDED {
+                    coder.iter.block.unpadded_size
+                } else {
+                    coder.iter.block.uncompressed_size
+                };
                 ret = lzma_vli_encode(
-                    count,
+                    size,
                     Some(&mut coder.pos),
                     c_slice_mut(out, out_size),
                     c_mut(out_pos),
@@ -52,70 +102,29 @@ unsafe fn index_encode(
                 }
                 ret = LZMA_OK;
                 coder.pos = 0;
-                coder.sequence = SEQ_NEXT;
-                continue;
-            }
-            4 => {
-                if lzma_index_iter_next(&mut coder.iter, LZMA_INDEX_ITER_BLOCK) != 0 {
-                    coder.pos = lzma_index_padding_size(c_ref(coder.index)) as size_t;
-                    coder.sequence = SEQ_PADDING;
-                    continue;
-                } else {
-                    coder.sequence = SEQ_UNPADDED;
-                }
-            }
-            2 | 3 => {}
-            5 => {
-                if coder.pos > 0 {
-                    coder.pos -= 1;
-                    *out.add(*out_pos) = 0;
-                    *out_pos += 1;
-                    continue;
-                } else {
-                    coder.crc32 = lzma_crc32(out.add(out_start), *out_pos - out_start, coder.crc32);
-                    coder.sequence = SEQ_CRC32;
-                }
-            }
-            6 => {}
-            _ => return LZMA_PROG_ERROR,
-        }
-        if coder.sequence == SEQ_UNPADDED || coder.sequence == SEQ_UNCOMPRESSED {
-            let size: lzma_vli = if coder.sequence == SEQ_UNPADDED {
-                coder.iter.block.unpadded_size
+                coder.sequence += 1;
             } else {
-                coder.iter.block.uncompressed_size
-            };
-            ret = lzma_vli_encode(
-                size,
-                Some(&mut coder.pos),
-                c_slice_mut(out, out_size),
-                c_mut(out_pos),
-            );
-            if ret != LZMA_STREAM_END {
-                break;
-            }
-            ret = LZMA_OK;
-            coder.pos = 0;
-            coder.sequence += 1;
-        } else {
-            loop {
-                if *out_pos == out_size {
-                    return LZMA_OK;
+                loop {
+                    if *out_pos == out_size {
+                        break 'encode LZMA_OK;
+                    }
+                    *out.add(*out_pos) = (coder.crc32 >> (coder.pos * 8) & 0xff) as u8;
+                    *out_pos += 1;
+                    coder.pos += 1;
+                    if coder.pos >= 4 {
+                        break;
+                    }
                 }
-                *out.add(*out_pos) = (coder.crc32 >> (coder.pos * 8) & 0xff) as u8;
-                *out_pos += 1;
-                coder.pos += 1;
-                if coder.pos >= 4 {
-                    break;
-                }
+                break 'encode LZMA_STREAM_END;
             }
-            return LZMA_STREAM_END;
         }
-    }
-    let out_used: size_t = *out_pos - out_start;
-    if out_used > 0 {
-        coder.crc32 = lzma_crc32(out.add(out_start), out_used, coder.crc32);
-    }
+        let out_used: size_t = *out_pos - out_start;
+        if out_used > 0 {
+            coder.crc32 = lzma_crc32(out.add(out_start), out_used, coder.crc32);
+        }
+        ret
+    };
+    *out_pos = pos;
     ret
 }
 unsafe fn index_encoder_reset(coder: *mut lzma_index_coder, i: NonNull<lzma_index>) {
@@ -208,11 +217,11 @@ pub unsafe fn lzma_index_encoder(strm: &mut lzma_stream, i: NonNull<lzma_index>)
 }
 pub unsafe fn lzma_index_buffer_encode(
     i: &lzma_index,
-    out: *mut u8,
-    out_pos: *mut size_t,
-    out_size: size_t,
+    out: OutBuf<'_>,
+    out_pos: &mut size_t,
 ) -> lzma_ret {
-    if out.is_null() || out_pos.is_null() || *out_pos > out_size {
+    let (out, out_size) = (out.as_mut_ptr(), out.len());
+    if *out_pos > out_size {
         return LZMA_PROG_ERROR;
     }
     if ((out_size - *out_pos) as lzma_vli) < lzma_index_size(i) {

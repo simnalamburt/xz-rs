@@ -1,3 +1,4 @@
+use crate::common::filter_chain::CoderChain;
 use crate::types::*;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -110,7 +111,7 @@ unsafe fn x86_code(
 unsafe fn x86_coder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
     is_encoder: bool,
 ) -> lzma_ret {
     let ret: lzma_ret = lzma_simple_coder_init(
@@ -134,7 +135,7 @@ unsafe fn x86_coder_init(
 pub(crate) unsafe fn lzma_simple_x86_encoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
 ) -> lzma_ret {
     x86_coder_init(next, allocator, filters, true)
 }
@@ -156,7 +157,7 @@ pub unsafe fn lzma_bcj_x86_encode(start_offset: u32, buf: *mut u8, size: size_t)
 pub(crate) unsafe fn lzma_simple_x86_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
 ) -> lzma_ret {
     x86_coder_init(next, allocator, filters, false)
 }

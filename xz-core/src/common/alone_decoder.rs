@@ -1,4 +1,6 @@
+use crate::common::filter_chain::CoderChain;
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_alone_coder {
@@ -98,7 +100,7 @@ unsafe fn alone_decode(
             if coder.memusage > coder.memlimit {
                 return LZMA_MEMLIMIT_ERROR;
             }
-            let mut filters: [lzma_filter_info; 2] = [
+            let filters: [lzma_filter_info; 2] = [
                 lzma_filter_info_s {
                     id: LZMA_FILTER_LZMA1EXT,
                     init: Some(
@@ -106,7 +108,7 @@ unsafe fn alone_decode(
                             as unsafe fn(
                                 *mut lzma_next_coder,
                                 *const lzma_allocator,
-                                *const lzma_filter_info,
+                                CoderChain<'_>,
                             ) -> lzma_ret,
                     ),
                     options: ::core::ptr::addr_of_mut!(coder.options) as *mut c_void,
@@ -120,7 +122,7 @@ unsafe fn alone_decode(
             let ret_: lzma_ret = lzma_next_filter_init(
                 ::core::ptr::addr_of_mut!(coder.next),
                 allocator,
-                ::core::ptr::addr_of_mut!(filters) as *mut lzma_filter_info,
+                CoderChain::from_ptr(NonNull::from(&filters).cast()),
             );
             if ret_ != LZMA_OK {
                 return ret_;

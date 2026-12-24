@@ -1,3 +1,5 @@
+use crate::buffer::OutBuf;
+use crate::common::filter_chain::FilterChain;
 use crate::types::*;
 use core::ptr::NonNull;
 pub const HEADERS_BOUND: u32 =
@@ -147,7 +149,7 @@ unsafe fn block_encode_normal(
     let mut ret: lzma_ret = lzma_raw_encoder_init(
         ::core::ptr::addr_of_mut!(raw_encoder),
         allocator,
-        block.filters,
+        FilterChain::from_ptr(NonNull::new_unchecked(block.filters)),
     );
     if ret == LZMA_OK {
         let mut in_pos: size_t = 0;
@@ -266,34 +268,40 @@ unsafe fn block_buffer_encode(
     LZMA_OK
 }
 /// # Safety
-/// `out` must be writable from `*out_pos` up to `out_size`, and `block.filters`
-/// NULL or a chain that `LZMA_VLI_UNKNOWN` ends.
+/// `block.filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends.
+#[inline(always)]
 pub unsafe fn lzma_block_buffer_encode(
     block: &mut lzma_block,
     allocator: *const lzma_allocator,
     input: &[u8],
-    out: NonNull<u8>,
+    out: OutBuf<'_>,
     out_pos: &mut size_t,
-    out_size: size_t,
 ) -> lzma_ret {
-    block_buffer_encode(block, allocator, input, out, out_pos, out_size, true)
+    block_buffer_encode(
+        block,
+        allocator,
+        input,
+        out.as_non_null(),
+        out_pos,
+        out.len(),
+        true,
+    )
 }
-/// # Safety
-/// `out` must be writable from `*out_pos` up to `out_size`.
+/// `block.filters` is not used.
+#[inline(always)]
 pub unsafe fn lzma_block_uncomp_encode(
     block: &mut lzma_block,
     input: &[u8],
-    out: NonNull<u8>,
+    out: OutBuf<'_>,
     out_pos: &mut size_t,
-    out_size: size_t,
 ) -> lzma_ret {
     block_buffer_encode(
         block,
         core::ptr::null(),
         input,
-        out,
+        out.as_non_null(),
         out_pos,
-        out_size,
+        out.len(),
         false,
     )
 }

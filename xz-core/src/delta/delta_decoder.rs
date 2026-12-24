@@ -1,3 +1,4 @@
+use crate::common::filter_chain::CoderChain;
 use crate::delta::delta_common::{DeltaCoder, delta_coder_end};
 use crate::types::*;
 fn decode_buffer(coder: &mut lzma_delta_coder, buffer: &mut [u8]) {
@@ -46,7 +47,7 @@ unsafe fn delta_decode(
 pub(crate) unsafe fn lzma_delta_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_delta_coder_init::<lzma_delta_decoder>(next, allocator, filters)
 }

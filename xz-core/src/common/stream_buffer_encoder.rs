@@ -1,4 +1,6 @@
+use crate::buffer::OutBuf;
 use crate::common::block_buffer_encoder::{lzma_block_buffer_bound, lzma_block_buffer_encode};
+use crate::common::filter_chain::FilterChain;
 use crate::common::index_encoder::index_encode_all;
 use crate::types::*;
 use core::ptr::NonNull;
@@ -16,19 +18,17 @@ pub fn lzma_stream_buffer_bound(uncompressed_size: size_t) -> size_t {
     block_bound + HEADERS_BOUND as size_t
 }
 /// # Safety
-/// `filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends, and `out`
-/// writable from `*out_pos` up to `out_size`.
+/// `allocator` must be NULL or valid.
 pub unsafe fn lzma_stream_buffer_encode(
-    filters: *mut lzma_filter,
+    filters: FilterChain<'_>,
     check: lzma_check,
     allocator: *const lzma_allocator,
     input: &[u8],
-    out: NonNull<u8>,
+    out: OutBuf<'_>,
     out_pos_ptr: &mut size_t,
-    mut out_size: size_t,
 ) -> lzma_ret {
-    if filters.is_null() || check as c_uint > LZMA_CHECK_ID_MAX as c_uint || *out_pos_ptr > out_size
-    {
+    let (out, mut out_size) = (out.as_non_null(), out.len());
+    if check as c_uint > LZMA_CHECK_ID_MAX as c_uint || *out_pos_ptr > out_size {
         return LZMA_PROG_ERROR;
     }
     if lzma_check_is_supported(check) == 0 {
@@ -71,7 +71,7 @@ pub unsafe fn lzma_stream_buffer_encode(
         check: check,
         compressed_size: 0,
         uncompressed_size: 0,
-        filters: filters,
+        filters: filters.as_ptr().cast_mut(),
         raw_check: [0; 64],
         reserved_ptr1: core::ptr::null_mut(),
         reserved_ptr2: core::ptr::null_mut(),
@@ -98,8 +98,13 @@ pub unsafe fn lzma_stream_buffer_encode(
         reserved_bool8: 0,
     };
     if !input.is_empty() {
-        let ret: lzma_ret =
-            lzma_block_buffer_encode(&mut block, allocator, input, out, &mut out_pos, out_size);
+        let ret: lzma_ret = lzma_block_buffer_encode(
+            &mut block,
+            allocator,
+            input,
+            OutBuf::from_raw(out, out_size),
+            &mut out_pos,
+        );
         if ret != LZMA_OK {
             return ret;
         }

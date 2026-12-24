@@ -1,8 +1,9 @@
+use crate::common::filter_chain::{CoderChain, FilterChain};
 use core::ptr::NonNull;
 
 use crate::types::{
     LZMA_PROG_ERROR, LZMA_VLI_UNKNOWN, c_uint, c_void, lzma_action, lzma_allocator, lzma_check,
-    lzma_filter, lzma_ret, lzma_vli, size_t, uintptr_t,
+    lzma_ret, lzma_vli, size_t, uintptr_t,
 };
 
 /// One stage of a coder chain: the implementation behind [`lzma_next_coder`].
@@ -59,8 +60,8 @@ pub trait NextCoder {
     unsafe fn update(
         &mut self,
         _allocator: *const lzma_allocator,
-        _filters: *const lzma_filter,
-        _reversed_filters: *const lzma_filter,
+        _filters: FilterChain<'_>,
+        _reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {
         LZMA_PROG_ERROR
     }
@@ -151,8 +152,8 @@ impl lzma_next_coder_s {
     pub unsafe fn update(
         &mut self,
         allocator: *const lzma_allocator,
-        filters: *const lzma_filter,
-        reversed_filters: *const lzma_filter,
+        filters: FilterChain<'_>,
+        reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {
         match self.coder {
             Some(mut p) => p.as_mut().update(allocator, filters, reversed_filters),
@@ -171,9 +172,8 @@ impl lzma_next_coder_s {
     }
 }
 
-pub type lzma_init_function = Option<
-    unsafe fn(*mut lzma_next_coder, *const lzma_allocator, *const lzma_filter_info) -> lzma_ret,
->;
+pub type lzma_init_function =
+    Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, CoderChain<'_>) -> lzma_ret>;
 
 #[derive(Copy, Clone)]
 #[repr(C)]

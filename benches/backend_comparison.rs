@@ -20,10 +20,7 @@ use liblzma_sys::{
 };
 #[cfg(feature = "xz-core")]
 use xz_core::{
-    common::{
-        stream_buffer_decoder::lzma_stream_buffer_decode,
-        stream_buffer_encoder::lzma_stream_buffer_bound,
-    },
+    common::stream_buffer_encoder::lzma_stream_buffer_bound,
     types::{LZMA_CHECK_CRC64, LZMA_OK},
 };
 #[cfg(feature = "xz-sys")]
@@ -51,9 +48,8 @@ unsafe fn lzma_crc64(buf: *const u8, size: usize, crc: u64) -> u64 {
     xz_core::check::crc64_fast::crc64(unsafe { core::slice::from_raw_parts(buf, size) }, crc)
 }
 
-/// xz-core takes the input as a slice, and the output as a non-null pointer; the
-/// other two backends take nullable pointers. This keeps one shape for the shared
-/// benches below.
+/// xz-core takes slices; the other two backends take pointers and sizes. This keeps
+/// one shape for the shared benches below.
 #[cfg(feature = "xz-core")]
 unsafe fn lzma_easy_buffer_encode(
     preset: u32,
@@ -71,9 +67,35 @@ unsafe fn lzma_easy_buffer_encode(
             check,
             allocator,
             core::slice::from_raw_parts(input, in_size),
-            ptr::NonNull::new(out).expect("Vec::as_mut_ptr is never NULL"),
+            core::slice::from_raw_parts_mut(out, out_size).into(),
             out_pos,
-            out_size,
+        )
+    }
+}
+
+/// xz-core takes the buffers as types of its own; the other two backends take pointers
+/// and sizes. This keeps one shape for the shared benches below.
+#[cfg(feature = "xz-core")]
+unsafe fn lzma_stream_buffer_decode(
+    memlimit: &mut u64,
+    flags: u32,
+    allocator: *const xz_core::types::lzma_allocator,
+    input: *const u8,
+    in_pos: &mut usize,
+    in_size: usize,
+    out: *mut u8,
+    out_pos: &mut usize,
+    out_size: usize,
+) -> xz_core::types::lzma_ret {
+    unsafe {
+        xz_core::common::stream_buffer_decoder::lzma_stream_buffer_decode(
+            memlimit,
+            flags,
+            allocator,
+            core::slice::from_raw_parts(input, in_size).into(),
+            in_pos,
+            core::slice::from_raw_parts_mut(out, out_size).into(),
+            out_pos,
         )
     }
 }

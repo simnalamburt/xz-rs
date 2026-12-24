@@ -1,4 +1,6 @@
+use crate::common::filter_chain::CoderChain;
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_lzip_coder {
@@ -166,7 +168,7 @@ unsafe fn lzip_decode(
                                 as unsafe fn(
                                     *mut lzma_next_coder,
                                     *const lzma_allocator,
-                                    *const lzma_filter_info,
+                                    CoderChain<'_>,
                                 ) -> lzma_ret,
                         ),
                         options: ::core::ptr::addr_of_mut!(coder.options) as *mut c_void,
@@ -180,7 +182,7 @@ unsafe fn lzip_decode(
                 let ret_: lzma_ret = lzma_next_filter_init(
                     ::core::ptr::addr_of_mut!(coder.lzma_decoder),
                     allocator,
-                    ::core::ptr::addr_of!(filters) as *const lzma_filter_info,
+                    CoderChain::from_ptr(NonNull::from(&filters).cast()),
                 );
                 if ret_ != LZMA_OK {
                     return ret_;

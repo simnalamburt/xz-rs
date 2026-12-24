@@ -18,6 +18,7 @@ pub mod easy_preset;
 pub mod file_info;
 pub mod filter_buffer_decoder;
 pub mod filter_buffer_encoder;
+pub mod filter_chain;
 pub mod filter_common;
 pub mod filter_decoder;
 pub mod filter_encoder;

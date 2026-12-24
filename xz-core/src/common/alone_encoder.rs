@@ -1,4 +1,6 @@
+use crate::common::filter_chain::CoderChain;
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_alone_coder {
@@ -135,7 +137,7 @@ unsafe fn alone_encoder_init(
                     as unsafe fn(
                         *mut lzma_next_coder,
                         *const lzma_allocator,
-                        *const lzma_filter_info,
+                        CoderChain<'_>,
                     ) -> lzma_ret,
             ),
             options: options as *const lzma_options_lzma as *mut c_void,
@@ -149,7 +151,7 @@ unsafe fn alone_encoder_init(
     lzma_next_filter_init(
         ::core::ptr::addr_of_mut!((*coder).next),
         allocator,
-        ::core::ptr::addr_of!(filters) as *const lzma_filter_info,
+        CoderChain::from_ptr(NonNull::from(&filters).cast()),
     )
 }
 impl NextCoder for lzma_alone_coder {

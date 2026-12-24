@@ -1,3 +1,4 @@
+use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::delta::delta_common::{DeltaCoder, delta_coder_end};
 use crate::types::*;
 fn copy_and_encode(coder: &mut lzma_delta_coder, input: &[u8], output: &mut [u8]) {
@@ -79,19 +80,19 @@ unsafe fn delta_encode(
 unsafe fn delta_encoder_update(
     coder: &mut lzma_delta_coder,
     allocator: *const lzma_allocator,
-    _filters_null: *const lzma_filter,
-    reversed_filters: *const lzma_filter,
+    _filters_null: FilterChain<'_>,
+    reversed_filters: FilterChain<'_>,
 ) -> lzma_ret {
     lzma_next_filter_update(
         ::core::ptr::addr_of_mut!(coder.next),
         allocator,
-        reversed_filters.offset(1),
+        reversed_filters.rest(),
     )
 }
 pub(crate) unsafe fn lzma_delta_encoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_delta_coder_init::<lzma_delta_encoder>(next, allocator, filters)
 }
@@ -138,8 +139,8 @@ impl NextCoder for lzma_delta_encoder {
     unsafe fn update(
         &mut self,
         allocator: *const lzma_allocator,
-        filters: *const lzma_filter,
-        reversed_filters: *const lzma_filter,
+        filters: FilterChain<'_>,
+        reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {
         delta_encoder_update(&mut self.0, allocator, filters, reversed_filters)
     }

@@ -1,6 +1,8 @@
+use crate::common::filter_chain::FilterChain;
 use crate::common::stream_encoder::lzma_stream_encoder;
 use crate::types::*;
 use core::mem::MaybeUninit;
+use core::ptr::NonNull;
 pub unsafe fn lzma_easy_encoder(
     strm: &mut lzma_stream,
     preset: u32,
@@ -15,7 +17,7 @@ pub unsafe fn lzma_easy_encoder(
     }
     lzma_stream_encoder(
         strm,
-        ::core::ptr::addr_of_mut!(opt_easy.filters) as *mut lzma_filter,
+        FilterChain::from_ptr(NonNull::from(&opt_easy.filters).cast()),
         check,
     )
 }

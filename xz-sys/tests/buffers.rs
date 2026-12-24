@@ -242,7 +242,7 @@ fn stream_decode_reads_memlimit_last() {
     let ret = unsafe {
         lzma_stream_buffer_decode(
             ptr::null_mut(),
-            LZMA_TELL_ANY_CHECK as u32,
+            LZMA_TELL_ANY_CHECK,
             NO_ALLOC,
             TEXT.as_ptr(),
             ip,
@@ -481,6 +481,13 @@ fn index_functions_answer_null_and_bad_positions() {
         assert_eq!((ret, ip), (LZMA_OK, op));
         assert_eq!(lzma_index_uncompressed_size(decoded), 200);
         lzma_index_end(decoded, NO_ALLOC);
+
+        // Without input, the other two pointers are not looked at.
+        let mut ip = 8;
+        assert_eq!(
+            lzma_index_hash_decode(ptr::null_mut(), ptr::null(), &mut ip, 8),
+            LZMA_BUF_ERROR
+        );
 
         let hash = lzma_index_hash_init(ptr::null_mut(), NO_ALLOC);
         assert_eq!(lzma_index_hash_append(hash, 100, 200), LZMA_OK);

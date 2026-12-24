@@ -1,3 +1,4 @@
+use crate::common::filter_chain::CoderChain;
 use crate::lz::lz_decoder::{lzma_lz_decoder_init, lzma_lz_options};
 use crate::lzma::lzma_decoder::lzma_lzma_decoder_create;
 use crate::types::*;
@@ -213,7 +214,7 @@ unsafe fn lzma2_decoder_init(
 pub(crate) unsafe fn lzma_lzma2_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_lz_decoder_init(
         next,

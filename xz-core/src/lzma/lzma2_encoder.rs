@@ -1,3 +1,4 @@
+use crate::common::filter_chain::CoderChain;
 use crate::lz::lz_encoder::{lzma_lz_encoder_init, lzma_lz_options};
 use crate::lzma::lzma_encoder::{
     lzma_lzma_encode, lzma_lzma_encoder_create, lzma_lzma_encoder_reset,
@@ -224,7 +225,7 @@ pub(crate) unsafe fn lzma2_encoder_end(
 }
 pub(crate) unsafe fn lzma2_encoder_options_update(
     coder: &mut lzma_lzma2_coder,
-    filter: *const lzma_filter,
+    filter: &lzma_filter,
 ) -> lzma_ret {
     if (*filter).options.is_null() || coder.sequence != SEQ_INIT {
         return LZMA_PROG_ERROR;
@@ -295,7 +296,7 @@ unsafe fn lzma2_encoder_init(
 pub(crate) unsafe fn lzma_lzma2_encoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_lz_encoder_init(
         next,

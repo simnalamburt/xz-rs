@@ -1,16 +1,16 @@
+use crate::buffer::OutBuf;
+use crate::common::filter_chain::FilterChain;
 use crate::types::*;
-use core::ptr::NonNull;
 /// # Safety
-/// `filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends, and `out`
-/// writable from `*out_pos` up to `out_size`.
+/// `allocator` must be NULL or valid.
 pub unsafe fn lzma_raw_buffer_encode(
-    filters: *const lzma_filter,
+    filters: FilterChain<'_>,
     allocator: *const lzma_allocator,
     input: &[u8],
-    out: NonNull<u8>,
+    out: OutBuf<'_>,
     out_pos: &mut size_t,
-    out_size: size_t,
 ) -> lzma_ret {
+    let (out, out_size) = (out.as_mut_ptr(), out.len());
     if *out_pos > out_size {
         return LZMA_PROG_ERROR;
     }
@@ -26,7 +26,7 @@ pub unsafe fn lzma_raw_buffer_encode(
         input.as_ptr(),
         ::core::ptr::addr_of_mut!(in_pos),
         input.len(),
-        out.as_ptr(),
+        out,
         out_pos,
         out_size,
         LZMA_FINISH,

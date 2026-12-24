@@ -1,3 +1,4 @@
+use crate::common::filter_chain::FilterChain;
 use crate::types::*;
 use core::ptr::NonNull;
 #[derive(Copy, Clone)]
@@ -216,11 +217,10 @@ pub(crate) unsafe fn lzma_block_decoder_init(
     } else {
         false
     };
-    lzma_raw_decoder_init(
-        ::core::ptr::addr_of_mut!((*coder).next),
-        allocator,
-        block.filters,
-    )
+    let Some(filters) = FilterChain::from_nullable(block.filters) else {
+        return LZMA_PROG_ERROR;
+    };
+    lzma_raw_decoder_init(::core::ptr::addr_of_mut!((*coder).next), allocator, filters)
 }
 impl NextCoder for lzma_block_coder {
     unsafe fn code(

@@ -1,3 +1,4 @@
+use crate::common::filter_chain::FilterChain;
 use crate::common::outqueue::{
     lzma_outq_clear_cache, lzma_outq_clear_cache2, lzma_outq_enable_partial_output,
 };
@@ -806,7 +807,7 @@ unsafe fn stream_decode_mt_thread_init(
         NonNull::new_unchecked(::core::ptr::addr_of_mut!((*(*coder).thr).block_options)),
     );
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!((*coder).filters) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*coder).filters).cast()),
         allocator,
     );
     (*(*coder).thr).block_options.filters = core::ptr::null_mut();
@@ -967,7 +968,7 @@ unsafe fn stream_decode_mt(
                     NonNull::new_unchecked(coder.block_options),
                 );
                 lzma_filters_free(
-                    ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter,
+                    NonNull::new_unchecked(::core::ptr::addr_of_mut!(coder.filters).cast()),
                     allocator,
                 );
                 (*coder.block_options).filters = core::ptr::null_mut();
@@ -1098,10 +1099,9 @@ unsafe fn stream_decode_mt(
                     coder.sequence = SEQ_ERROR;
                     block_state = STREAM_MT_RESTART_LOOP;
                 } else {
-                    coder.mem_next_filters = lzma_raw_decoder_memusage(::core::ptr::addr_of_mut!(
-                        coder.filters
-                    )
-                        as *mut lzma_filter);
+                    coder.mem_next_filters = lzma_raw_decoder_memusage(FilterChain::from_ptr(
+                        NonNull::new_unchecked(::core::ptr::addr_of_mut!(coder.filters).cast()),
+                    ));
                     if coder.mem_next_filters == UINT64_MAX {
                         coder.pending_error = LZMA_OPTIONS_ERROR;
                         coder.sequence = SEQ_ERROR;
@@ -1117,8 +1117,11 @@ unsafe fn stream_decode_mt(
                     return LZMA_OK;
                 }
                 let in_old_2: size_t = *in_pos;
-                let ret_5: lzma_ret =
-                    lzma_index_hash_decode(&mut *coder.index_hash, in_0, in_pos, in_size);
+                let ret_5: lzma_ret = lzma_index_hash_decode(
+                    &mut *coder.index_hash,
+                    c_slice(in_0, in_size),
+                    c_mut(in_pos),
+                );
                 (*coder.shared).progress_in += (*in_pos - in_old_2) as u64;
                 if ret_5 != LZMA_STREAM_END {
                     return ret_5;
@@ -1323,7 +1326,7 @@ unsafe fn stream_decoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const
     lzma_outq_end(::core::ptr::addr_of_mut!(coder.outq), allocator);
     lzma_next_end(::core::ptr::addr_of_mut!(coder.block_decoder), allocator);
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!(coder.filters).cast()),
         allocator,
     );
     if let Some(index_hash) = NonNull::new(coder.index_hash) {
@@ -1495,7 +1498,7 @@ unsafe fn stream_decoder_mt_init(
         (*coder).threads_max = 0;
     }
     lzma_filters_free(
-        ::core::ptr::addr_of_mut!((*coder).filters) as *mut lzma_filter,
+        NonNull::new_unchecked(::core::ptr::addr_of_mut!((*coder).filters).cast()),
         allocator,
     );
     threads_end(coder, allocator);

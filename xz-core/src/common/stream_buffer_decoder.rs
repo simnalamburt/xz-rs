@@ -1,26 +1,19 @@
+use crate::buffer::{InBuf, OutBuf};
 use crate::types::*;
 /// # Safety
-/// `input` must be readable from `*in_pos` up to `in_size` and `out` writable from
-/// `*out_pos` up to `out_size`. Each may be NULL only when that is nothing.
+/// `allocator` must be NULL or valid.
 pub unsafe fn lzma_stream_buffer_decode(
-    memlimit: *mut u64,
+    memlimit: &mut u64,
     flags: u32,
     allocator: *const lzma_allocator,
-    input: *const u8,
+    input: InBuf<'_>,
     in_pos: &mut size_t,
-    in_size: size_t,
-    out: *mut u8,
+    out: OutBuf<'_>,
     out_pos: &mut size_t,
-    out_size: size_t,
 ) -> lzma_ret {
-    if input.is_null() && *in_pos != in_size
-        || *in_pos > in_size
-        || out.is_null() && *out_pos != out_size
-        || *out_pos > out_size
-    {
-        return LZMA_PROG_ERROR;
-    }
-    if flags & LZMA_TELL_ANY_CHECK as u32 != 0 {
+    let (input, in_size) = (input.as_ptr(), input.len());
+    let (out, out_size) = (out.as_mut_ptr(), out.len());
+    if *in_pos > in_size || *out_pos > out_size || flags & LZMA_TELL_ANY_CHECK as u32 != 0 {
         return LZMA_PROG_ERROR;
     }
     let mut stream_decoder: lzma_next_coder = LZMA_NEXT_CODER_INIT;

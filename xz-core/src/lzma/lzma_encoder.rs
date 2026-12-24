@@ -1,3 +1,4 @@
+use crate::common::filter_chain::CoderChain;
 use crate::lz::lz_encoder::{lzma_lz_encoder_init, lzma_lz_encoder_memusage, lzma_lz_options};
 use crate::lzma::lzma_encoder_optimum_fast::lzma_lzma_optimum_fast;
 use crate::lzma::lzma_encoder_optimum_normal::lzma_lzma_optimum_normal;
@@ -1107,7 +1108,7 @@ unsafe fn lzma_encoder_init(
 pub(crate) unsafe fn lzma_lzma_encoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_lz_encoder_init(
         next,

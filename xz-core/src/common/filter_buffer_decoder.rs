@@ -1,21 +1,19 @@
+use crate::buffer::{InBuf, OutBuf};
+use crate::common::filter_chain::FilterChain;
 use crate::types::*;
+/// # Safety
+/// `allocator` must be NULL or valid.
 pub unsafe fn lzma_raw_buffer_decode(
-    filters: *const lzma_filter,
+    filters: FilterChain<'_>,
     allocator: *const lzma_allocator,
-    input: *const u8,
-    in_pos: *mut size_t,
-    in_size: size_t,
-    out: *mut u8,
-    out_pos: *mut size_t,
-    out_size: size_t,
+    input: InBuf<'_>,
+    in_pos: &mut size_t,
+    out: OutBuf<'_>,
+    out_pos: &mut size_t,
 ) -> lzma_ret {
-    if input.is_null()
-        || in_pos.is_null()
-        || *in_pos > in_size
-        || out.is_null()
-        || out_pos.is_null()
-        || *out_pos > out_size
-    {
+    let (input, in_size) = (input.as_ptr(), input.len());
+    let (out, out_size) = (out.as_mut_ptr(), out.len());
+    if *in_pos > in_size || *out_pos > out_size {
         return LZMA_PROG_ERROR;
     }
     let mut next: lzma_next_coder = LZMA_NEXT_CODER_INIT;

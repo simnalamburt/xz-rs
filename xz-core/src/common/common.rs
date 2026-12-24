@@ -1,5 +1,6 @@
 #[cfg(feature = "custom_allocator")]
 pub use crate::alloc::{lzma_alloc, lzma_alloc_zero, lzma_free};
+use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::types::*;
 pub const LZMA_VERSION_MAJOR: u32 = 5;
 pub const LZMA_VERSION_MINOR: u32 = 8;
@@ -74,14 +75,14 @@ pub unsafe fn lzma_bufcpy(
 pub unsafe fn lzma_next_filter_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
 ) -> lzma_ret {
-    if core::mem::transmute::<lzma_init_function, uintptr_t>((*filters).init) != (*next).init {
+    if core::mem::transmute::<lzma_init_function, uintptr_t>(filters.first().init) != (*next).init {
         lzma_next_end(next, allocator);
     }
-    (*next).init = core::mem::transmute::<lzma_init_function, uintptr_t>((*filters).init);
-    (*next).id = (*filters).id;
-    if let Some(init) = (*filters).init {
+    (*next).init = core::mem::transmute::<lzma_init_function, uintptr_t>(filters.first().init);
+    (*next).id = filters.first().id;
+    if let Some(init) = filters.first().init {
         init(next, allocator, filters)
     } else {
         LZMA_OK
@@ -90,15 +91,15 @@ pub unsafe fn lzma_next_filter_init(
 pub unsafe fn lzma_next_filter_update(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    reversed_filters: *const lzma_filter,
+    reversed_filters: FilterChain<'_>,
 ) -> lzma_ret {
-    if (*reversed_filters).id != (*next).id {
+    if reversed_filters.first().id != (*next).id {
         return LZMA_PROG_ERROR;
     }
-    if (*reversed_filters).id == LZMA_VLI_UNKNOWN {
+    if reversed_filters.first().id == LZMA_VLI_UNKNOWN {
         return LZMA_OK;
     }
-    (*next).update(allocator, core::ptr::null(), reversed_filters)
+    (*next).update(allocator, FilterChain::EMPTY, reversed_filters)
 }
 pub unsafe fn lzma_next_end(next: *mut lzma_next_coder, allocator: *const lzma_allocator) {
     if (*next).init == 0 {
