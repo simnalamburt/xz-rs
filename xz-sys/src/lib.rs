@@ -26,6 +26,7 @@ use std::os::raw::{c_char, c_int, c_uchar, c_uint, c_void};
 type wasm_size_t = usize;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 use self::wasm_size_t as size_t;
+use core::ffi::CStr;
 use core::ptr::NonNull;
 use xz_core::buffer::{InBuf, OutBuf};
 use xz_core::common::filter_chain::FilterChain;
@@ -1680,13 +1681,27 @@ pub unsafe extern "C" fn lzma_str_to_filters(
     flags: u32,
     allocator: *const lzma_allocator,
 ) -> *const c_char {
+    if str_.is_null() || filters.is_null() {
+        return str_to_filters_null_argument(error_pos);
+    }
     xz_core::common::string_conversion::lzma_str_to_filters(
-        str_,
-        error_pos,
-        filters.cast(),
+        CStr::from_ptr(str_),
+        error_pos.as_mut(),
+        c_mut(filters.cast()),
         flags,
         normalize_c_allocator(allocator).cast(),
     )
+    .map_or(core::ptr::null(), CStr::as_ptr)
+}
+
+/// C sets `error_pos` whenever it gets one.
+#[cold]
+#[inline(never)]
+unsafe fn str_to_filters_null_argument(error_pos: *mut c_int) -> *const c_char {
+    if !error_pos.is_null() {
+        *error_pos = 0;
+    }
+    c"Unexpected NULL pointer argument(s) to lzma_str_to_filters()".as_ptr()
 }
 
 #[unsafe(no_mangle)]
@@ -1696,9 +1711,16 @@ pub unsafe extern "C" fn lzma_str_from_filters(
     flags: u32,
     allocator: *const lzma_allocator,
 ) -> lzma_ret {
+    if str_.is_null() {
+        return null_argument();
+    }
+    let Some(filters) = FilterChain::from_nullable(filters) else {
+        *str_ = core::ptr::null_mut();
+        return null_argument();
+    };
     xz_core::common::string_conversion::lzma_str_from_filters(
-        str_,
-        filters.cast(),
+        c_mut(str_),
+        filters,
         flags,
         normalize_c_allocator(allocator).cast(),
     )
@@ -1711,8 +1733,11 @@ pub unsafe extern "C" fn lzma_str_list_filters(
     flags: u32,
     allocator: *const lzma_allocator,
 ) -> lzma_ret {
+    if str_.is_null() {
+        return null_argument();
+    }
     xz_core::common::string_conversion::lzma_str_list_filters(
-        str_,
+        c_mut(str_),
         filter_id,
         flags,
         normalize_c_allocator(allocator).cast(),
