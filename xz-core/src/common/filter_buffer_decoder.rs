@@ -3,7 +3,6 @@ use crate::common::filter_chain::FilterChain;
 use crate::types::*;
 /// # Safety
 /// `allocator` must be NULL or valid.
-#[inline(always)]
 pub unsafe fn lzma_raw_buffer_decode(
     filters: FilterChain<'_>,
     allocator: *const lzma_allocator,
@@ -12,29 +11,8 @@ pub unsafe fn lzma_raw_buffer_decode(
     out: OutBuf<'_>,
     out_pos: &mut size_t,
 ) -> lzma_ret {
-    raw_buffer_decode(
-        filters,
-        allocator,
-        input.as_ptr(),
-        in_pos,
-        input.len(),
-        out.as_mut_ptr(),
-        out_pos,
-        out.len(),
-    )
-}
-/// [`lzma_raw_buffer_decode`] with the buffers taken apart, in C's order of
-/// arguments, so that the wrapper in xz-sys leaves them where they are.
-pub(crate) unsafe fn raw_buffer_decode(
-    filters: FilterChain<'_>,
-    allocator: *const lzma_allocator,
-    input: *const u8,
-    in_pos: *mut size_t,
-    in_size: size_t,
-    out: *mut u8,
-    out_pos: *mut size_t,
-    out_size: size_t,
-) -> lzma_ret {
+    let (input, in_size) = (input.as_ptr(), input.len());
+    let (out, out_size) = (out.as_mut_ptr(), out.len());
     if *in_pos > in_size || *out_pos > out_size {
         return LZMA_PROG_ERROR;
     }

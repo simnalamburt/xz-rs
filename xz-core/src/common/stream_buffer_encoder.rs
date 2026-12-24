@@ -19,36 +19,15 @@ pub fn lzma_stream_buffer_bound(uncompressed_size: size_t) -> size_t {
 }
 /// # Safety
 /// `allocator` must be NULL or valid.
-#[inline(always)]
 pub unsafe fn lzma_stream_buffer_encode(
     filters: FilterChain<'_>,
     check: lzma_check,
     allocator: *const lzma_allocator,
     input: &[u8],
     out: OutBuf<'_>,
-    out_pos: &mut size_t,
-) -> lzma_ret {
-    stream_buffer_encode(
-        filters,
-        check,
-        allocator,
-        input,
-        out.as_non_null(),
-        out_pos,
-        out.len(),
-    )
-}
-/// [`lzma_stream_buffer_encode`] with the buffers taken apart, in C's order of
-/// arguments, so that the wrapper in xz-sys leaves them where they are.
-pub(crate) unsafe fn stream_buffer_encode(
-    filters: FilterChain<'_>,
-    check: lzma_check,
-    allocator: *const lzma_allocator,
-    input: &[u8],
-    out: NonNull<u8>,
     out_pos_ptr: &mut size_t,
-    mut out_size: size_t,
 ) -> lzma_ret {
+    let (out, mut out_size) = (out.as_non_null(), out.len());
     if check as c_uint > LZMA_CHECK_ID_MAX as c_uint || *out_pos_ptr > out_size {
         return LZMA_PROG_ERROR;
     }

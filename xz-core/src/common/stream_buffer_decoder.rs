@@ -2,7 +2,6 @@ use crate::buffer::{InBuf, OutBuf};
 use crate::types::*;
 /// # Safety
 /// `allocator` must be NULL or valid.
-#[inline(always)]
 pub unsafe fn lzma_stream_buffer_decode(
     memlimit: &mut u64,
     flags: u32,
@@ -12,35 +11,9 @@ pub unsafe fn lzma_stream_buffer_decode(
     out: OutBuf<'_>,
     out_pos: &mut size_t,
 ) -> lzma_ret {
-    if flags & LZMA_TELL_ANY_CHECK as u32 != 0 {
-        return LZMA_PROG_ERROR;
-    }
-    stream_buffer_decode(
-        memlimit,
-        flags,
-        allocator,
-        input.as_ptr(),
-        in_pos,
-        input.len(),
-        out.as_mut_ptr(),
-        out_pos,
-        out.len(),
-    )
-}
-/// [`lzma_stream_buffer_decode`] with the buffers taken apart, in C's order of
-/// arguments, so that the wrapper in xz-sys leaves them where they are.
-pub(crate) unsafe fn stream_buffer_decode(
-    memlimit: *mut u64,
-    flags: u32,
-    allocator: *const lzma_allocator,
-    input: *const u8,
-    in_pos: &mut size_t,
-    in_size: size_t,
-    out: *mut u8,
-    out_pos: &mut size_t,
-    out_size: size_t,
-) -> lzma_ret {
-    if *in_pos > in_size || *out_pos > out_size {
+    let (input, in_size) = (input.as_ptr(), input.len());
+    let (out, out_size) = (out.as_mut_ptr(), out.len());
+    if *in_pos > in_size || *out_pos > out_size || flags & LZMA_TELL_ANY_CHECK as u32 != 0 {
         return LZMA_PROG_ERROR;
     }
     let mut stream_decoder: lzma_next_coder = LZMA_NEXT_CODER_INIT;
