@@ -5,7 +5,7 @@ use crate::types::*;
 pub unsafe fn lzma_stream_buffer_decode(
     memlimit: &mut u64,
     flags: u32,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: InBuf<'_>,
     in_pos: &mut size_t,
     out: OutBuf<'_>,

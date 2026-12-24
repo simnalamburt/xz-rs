@@ -93,6 +93,9 @@ pub(crate) mod sys {
     use std::ptr::NonNull;
     use xz_core::common::filter_chain::FilterChain;
 
+    /// What the crate passes for the default allocator.
+    pub(crate) const DEFAULT_ALLOCATOR: Allocator<'static> = Allocator::GLOBAL;
+
     /// The crate calls these with the array that `Filters` keeps, whose last entry
     /// ends the chain. This backend takes a chain, so the adapters make one.
     unsafe fn chain<'a>(filters: *const lzma_filter) -> FilterChain<'a> {
@@ -132,6 +135,9 @@ pub(crate) mod sys {
     pub(crate) use xz_sys::*;
 
     type IndexPtr = *mut lzma_index;
+
+    /// What the crate passes for the default allocator.
+    pub(crate) const DEFAULT_ALLOCATOR: *const lzma_allocator = std::ptr::null();
 
     /// The crate calls this with references and a slice. This backend takes
     /// pointers and a length, so the adapter takes them from those.
@@ -229,6 +235,9 @@ pub(crate) mod sys {
     pub(crate) use liblzma_sys::*;
 
     type IndexPtr = *mut lzma_index;
+
+    /// What the crate passes for the default allocator.
+    pub(crate) const DEFAULT_ALLOCATOR: *const lzma_allocator = std::ptr::null();
 
     /// The crate calls this with references and a slice. This backend takes
     /// pointers and a length, so the adapter takes them from those.
@@ -416,7 +425,7 @@ pub fn uncompressed_size<R: Read + Seek>(mut source: R) -> io::Result<u64> {
         let ret = sys::lzma_index_buffer_decode(
             &mut i,
             &mut memlimit,
-            std::ptr::null(),
+            sys::DEFAULT_ALLOCATOR,
             &buf,
             &mut in_pos,
         );
@@ -430,7 +439,7 @@ pub fn uncompressed_size<R: Read + Seek>(mut source: R) -> io::Result<u64> {
 
         let uncompressed_size = sys::lzma_index_uncompressed_size(i.as_ref().unwrap());
 
-        sys::lzma_index_end(std::ptr::NonNull::new(i).unwrap(), std::ptr::null());
+        sys::lzma_index_end(std::ptr::NonNull::new(i).unwrap(), sys::DEFAULT_ALLOCATOR);
 
         uncompressed_size
     };

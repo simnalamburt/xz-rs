@@ -6,15 +6,12 @@ pub(crate) trait DeltaCoder: NextCoder + 'static {
     fn wrap(coder: lzma_delta_coder) -> Self;
     fn delta(&mut self) -> &mut lzma_delta_coder;
 }
-pub(crate) unsafe fn delta_coder_end(
-    coder: &mut lzma_delta_coder,
-    allocator: *const lzma_allocator,
-) {
+pub(crate) unsafe fn delta_coder_end(coder: &mut lzma_delta_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
 }
 pub(crate) unsafe fn lzma_delta_coder_init<T: DeltaCoder>(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     let mut wrapper: *mut T = (*next).coder_as::<T>();

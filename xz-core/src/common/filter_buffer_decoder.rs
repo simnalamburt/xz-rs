@@ -5,7 +5,7 @@ use crate::types::*;
 /// `allocator` must be NULL or valid.
 pub unsafe fn lzma_raw_buffer_decode(
     filters: FilterChain<'_>,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: InBuf<'_>,
     in_pos: &mut size_t,
     out: OutBuf<'_>,

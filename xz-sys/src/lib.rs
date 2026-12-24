@@ -28,6 +28,7 @@ type wasm_size_t = usize;
 use self::wasm_size_t as size_t;
 use core::ffi::CStr;
 use core::ptr::NonNull;
+use xz_core::alloc::Allocator;
 use xz_core::buffer::{InBuf, OutBuf};
 use xz_core::common::filter_chain::FilterChain;
 
@@ -70,10 +71,6 @@ pub use xz_core::types::{
     LZMA_INDEX_ITER_ANY, LZMA_INDEX_ITER_BLOCK, LZMA_INDEX_ITER_NONEMPTY_BLOCK,
     LZMA_INDEX_ITER_STREAM,
 };
-
-fn normalize_c_allocator(allocator: *const lzma_allocator) -> *const lzma_allocator {
-    xz_core::alloc::allocator_or_c(allocator.cast()).cast()
-}
 
 /// xz-core takes the stream by reference. C hands over a pointer, and every
 /// call that documents a NULL `strm` answers it differently, so the test is
@@ -307,7 +304,7 @@ pub unsafe extern "C" fn lzma_memlimit_set(strm: *mut lzma_stream, new_memlimit:
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_alloc(size: size_t, allocator: *const lzma_allocator) -> *mut c_void {
-    xz_core::common::common::lzma_alloc(size, normalize_c_allocator(allocator))
+    xz_core::common::common::lzma_alloc(size, Allocator::from_c(allocator))
 }
 
 #[unsafe(no_mangle)]
@@ -315,12 +312,12 @@ pub unsafe extern "C" fn lzma_alloc_zero(
     size: size_t,
     allocator: *const lzma_allocator,
 ) -> *mut c_void {
-    xz_core::common::common::lzma_alloc_zero(size, normalize_c_allocator(allocator))
+    xz_core::common::common::lzma_alloc_zero(size, Allocator::from_c(allocator))
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_free(ptr: *mut c_void, allocator: *const lzma_allocator) {
-    xz_core::common::common::lzma_free(ptr, normalize_c_allocator(allocator))
+    xz_core::common::common::lzma_free(ptr, Allocator::from_c(allocator))
 }
 
 /* `lzma/base.h`: progress / memusage */
@@ -573,7 +570,7 @@ pub unsafe extern "C" fn lzma_easy_buffer_encode(
     xz_core::common::easy_buffer_encoder::lzma_easy_buffer_encode(
         preset,
         check,
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         input,
         OutBuf::from_raw(out, out_size),
         c_mut(out_pos),
@@ -693,7 +690,7 @@ pub unsafe extern "C" fn lzma_stream_buffer_encode(
     xz_core::common::stream_buffer_encoder::lzma_stream_buffer_encode(
         filters,
         check,
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         input,
         OutBuf::from_raw(out, out_size),
         c_mut(out_pos),
@@ -727,7 +724,7 @@ pub unsafe extern "C" fn lzma_stream_buffer_decode(
             xz_core::common::stream_buffer_decoder::lzma_stream_buffer_decode(
                 c_mut(memlimit),
                 flags,
-                normalize_c_allocator(allocator).cast(),
+                Allocator::from_c(allocator),
                 input,
                 in_pos,
                 out,
@@ -762,11 +759,7 @@ pub unsafe extern "C" fn lzma_filters_copy(
     let (Some(src), Some(dest)) = (FilterChain::from_nullable(src), NonNull::new(dest)) else {
         return null_argument();
     };
-    xz_core::common::filter_common::lzma_filters_copy(
-        src,
-        dest,
-        normalize_c_allocator(allocator).cast(),
-    )
+    xz_core::common::filter_common::lzma_filters_copy(src, dest, Allocator::from_c(allocator))
 }
 
 #[unsafe(no_mangle)]
@@ -856,7 +849,7 @@ pub unsafe extern "C" fn lzma_raw_buffer_encode(
     };
     xz_core::common::filter_buffer_encoder::lzma_raw_buffer_encode(
         filters,
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         input,
         OutBuf::from_raw(out, out_size),
         c_mut(out_pos),
@@ -886,7 +879,7 @@ pub unsafe extern "C" fn lzma_raw_buffer_decode(
     };
     xz_core::common::filter_buffer_decoder::lzma_raw_buffer_decode(
         filters,
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         InBuf::from_raw(input, in_size),
         c_mut(in_pos),
         OutBuf::from_raw(out, out_size),
@@ -932,7 +925,7 @@ pub unsafe extern "C" fn lzma_properties_decode(
 ) -> lzma_ret {
     xz_core::common::filter_decoder::lzma_properties_decode(
         c_mut(filter.cast()),
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         c_slice(props, props_size),
     )
 }
@@ -1119,7 +1112,7 @@ pub unsafe extern "C" fn lzma_index_buffer_decode(
     xz_core::common::index_decoder::lzma_index_buffer_decode(
         c_mut(i.cast()),
         c_mut(memlimit),
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         core::slice::from_raw_parts(input, in_size),
         c_mut(in_pos),
     )
@@ -1136,7 +1129,7 @@ pub unsafe extern "C" fn lzma_index_end(i: *mut lzma_index, allocator: *const lz
     let Some(i) = NonNull::new(i) else {
         return;
     };
-    xz_core::common::index::lzma_index_end(i.cast(), normalize_c_allocator(allocator).cast())
+    xz_core::common::index::lzma_index_end(i.cast(), Allocator::from_c(allocator))
 }
 
 /* `lzma/block.h` */
@@ -1174,7 +1167,7 @@ pub unsafe extern "C" fn lzma_block_header_decode(
     let header_size = block.header_size as size_t;
     xz_core::common::block_header_decoder::lzma_block_header_decode(
         block,
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         c_slice(input, header_size),
     )
 }
@@ -1274,7 +1267,7 @@ pub unsafe extern "C" fn lzma_block_buffer_encode(
     }
     xz_core::common::block_buffer_encoder::lzma_block_buffer_encode(
         c_mut(block.cast()),
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         input,
         OutBuf::from_raw(out, out_size),
         c_mut(out_pos),
@@ -1338,7 +1331,7 @@ pub unsafe extern "C" fn lzma_block_buffer_decode(
         |input, in_pos, out, out_pos| {
             xz_core::common::block_buffer_decoder::lzma_block_buffer_decode(
                 c_mut(block.cast()),
-                normalize_c_allocator(allocator).cast(),
+                Allocator::from_c(allocator),
                 input,
                 in_pos,
                 out,
@@ -1362,7 +1355,7 @@ pub unsafe extern "C" fn lzma_index_memused(i: *const lzma_index) -> u64 {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_index_init(allocator: *const lzma_allocator) -> *mut lzma_index {
-    xz_core::common::index::lzma_index_init(normalize_c_allocator(allocator).cast()).cast()
+    xz_core::common::index::lzma_index_init(Allocator::from_c(allocator)).cast()
 }
 
 #[unsafe(no_mangle)]
@@ -1377,7 +1370,7 @@ pub unsafe extern "C" fn lzma_index_append(
     }
     xz_core::common::index::lzma_index_append(
         c_mut(i.cast()),
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         unpadded_size,
         uncompressed_size,
     )
@@ -1481,7 +1474,7 @@ pub unsafe extern "C" fn lzma_index_cat(
     xz_core::common::index::lzma_index_cat(
         c_mut(dest.cast()),
         src.cast(),
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
     )
 }
 
@@ -1490,8 +1483,7 @@ pub unsafe extern "C" fn lzma_index_dup(
     i: *const lzma_index,
     allocator: *const lzma_allocator,
 ) -> *mut lzma_index {
-    xz_core::common::index::lzma_index_dup(c_ref(i.cast()), normalize_c_allocator(allocator).cast())
-        .cast()
+    xz_core::common::index::lzma_index_dup(c_ref(i.cast()), Allocator::from_c(allocator)).cast()
 }
 
 #[unsafe(no_mangle)]
@@ -1560,7 +1552,7 @@ pub unsafe extern "C" fn lzma_index_hash_init(
 ) -> *mut lzma_index_hash {
     xz_core::common::index_hash::lzma_index_hash_init(
         index_hash.cast(),
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
     )
     .cast()
 }
@@ -1576,7 +1568,7 @@ pub unsafe extern "C" fn lzma_index_hash_end(
     };
     xz_core::common::index_hash::lzma_index_hash_end(
         index_hash.cast(),
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
     )
 }
 
@@ -1653,7 +1645,7 @@ pub unsafe extern "C" fn lzma_filter_flags_decode(
 ) -> lzma_ret {
     xz_core::common::filter_flags_decoder::lzma_filter_flags_decode(
         c_mut(filter.cast()),
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
         c_slice(input, in_size),
         c_mut(in_pos),
     )
@@ -1666,10 +1658,7 @@ pub unsafe extern "C" fn lzma_filters_free(
 ) {
     // C does nothing for NULL.
     if let Some(filters) = NonNull::new(filters) {
-        xz_core::common::filter_common::lzma_filters_free(
-            filters,
-            normalize_c_allocator(allocator).cast(),
-        );
+        xz_core::common::filter_common::lzma_filters_free(filters, Allocator::from_c(allocator));
     }
 }
 
@@ -1689,7 +1678,7 @@ pub unsafe extern "C" fn lzma_str_to_filters(
         error_pos.as_mut(),
         c_mut(filters.cast()),
         flags,
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
     )
     .map_or(core::ptr::null(), CStr::as_ptr)
 }
@@ -1722,7 +1711,7 @@ pub unsafe extern "C" fn lzma_str_from_filters(
         c_mut(str_),
         filters,
         flags,
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
     )
 }
 
@@ -1740,7 +1729,7 @@ pub unsafe extern "C" fn lzma_str_list_filters(
         c_mut(str_),
         filter_id,
         flags,
-        normalize_c_allocator(allocator).cast(),
+        Allocator::from_c(allocator),
     )
 }
 

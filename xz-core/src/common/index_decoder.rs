@@ -31,7 +31,7 @@ pub const SEQ_COUNT: index_decoder_seq = 1;
 pub const SEQ_INDICATOR: index_decoder_seq = 0;
 unsafe fn index_decode(
     coder: &mut lzma_index_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -216,7 +216,7 @@ unsafe fn goto_out(
 
     ret
 }
-unsafe fn index_decoder_end(coder: &mut lzma_index_coder, allocator: *const lzma_allocator) {
+unsafe fn index_decoder_end(coder: &mut lzma_index_coder, allocator: Allocator<'_>) {
     if let Some(index) = NonNull::new(coder.index) {
         lzma_index_end(index, allocator);
     }
@@ -240,7 +240,7 @@ unsafe fn index_decoder_memconfig(
 }
 unsafe fn index_decoder_reset(
     coder: *mut lzma_index_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     i: NonNull<*mut lzma_index>,
     memlimit: u64,
     input_size_max: u64,
@@ -265,7 +265,7 @@ unsafe fn index_decoder_reset(
 /// `LZMA_BACKWARD_SIZE_MAX`.
 pub(crate) unsafe fn lzma_index_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     i: NonNull<*mut lzma_index>,
     memlimit: u64,
     input_size_max: u64,
@@ -274,7 +274,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
         Option<
             unsafe fn(
                 *mut lzma_next_coder,
-                *const lzma_allocator,
+                Allocator<'_>,
                 NonNull<*mut lzma_index>,
                 u64,
                 u64,
@@ -285,7 +285,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
         lzma_index_decoder_init
             as unsafe fn(
                 *mut lzma_next_coder,
-                *const lzma_allocator,
+                Allocator<'_>,
                 NonNull<*mut lzma_index>,
                 u64,
                 u64,
@@ -298,7 +298,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
         Option<
             unsafe fn(
                 *mut lzma_next_coder,
-                *const lzma_allocator,
+                Allocator<'_>,
                 NonNull<*mut lzma_index>,
                 u64,
                 u64,
@@ -309,7 +309,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
         lzma_index_decoder_init
             as unsafe fn(
                 *mut lzma_next_coder,
-                *const lzma_allocator,
+                Allocator<'_>,
                 NonNull<*mut lzma_index>,
                 u64,
                 u64,
@@ -331,7 +331,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
 impl NextCoder for lzma_index_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -344,7 +344,7 @@ impl NextCoder for lzma_index_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         index_decoder_end(self, allocator)
     }
     unsafe fn memconfig(
@@ -391,7 +391,7 @@ pub unsafe fn lzma_index_decoder(
 pub unsafe fn lzma_index_buffer_decode(
     i: &mut *mut lzma_index,
     memlimit: &mut u64,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: &[u8],
     in_pos: &mut size_t,
 ) -> lzma_ret {

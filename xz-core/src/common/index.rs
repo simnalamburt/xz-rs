@@ -101,11 +101,11 @@ pub const PREALLOC_MAX: usize = (SIZE_MAX as usize)
 fn index_group_size(records: size_t) -> size_t {
     core::mem::size_of::<index_group>() + records * core::mem::size_of::<index_record>()
 }
-unsafe fn index_group_alloc(records: size_t, allocator: *const lzma_allocator) -> *mut index_group {
+unsafe fn index_group_alloc(records: size_t, allocator: Allocator<'_>) -> *mut index_group {
     crate::alloc::internal_alloc_array::<u8>(index_group_size(records), allocator)
         as *mut index_group
 }
-unsafe fn index_group_free(g: *mut index_group, allocator: *const lzma_allocator) {
+unsafe fn index_group_free(g: *mut index_group, allocator: Allocator<'_>) {
     if !g.is_null() {
         crate::alloc::internal_free_array(
             g as *mut u8,
@@ -122,8 +122,8 @@ unsafe fn index_tree_init(tree: *mut index_tree) {
 }
 unsafe fn index_tree_node_end(
     node: *mut index_tree_node,
-    allocator: *const lzma_allocator,
-    free_func: unsafe fn(*mut c_void, *const lzma_allocator) -> (),
+    allocator: Allocator<'_>,
+    free_func: unsafe fn(*mut c_void, Allocator<'_>) -> (),
 ) {
     if !(*node).left.is_null() {
         index_tree_node_end((*node).left, allocator, free_func);
@@ -135,14 +135,14 @@ unsafe fn index_tree_node_end(
 }
 unsafe fn index_tree_end(
     tree: *mut index_tree,
-    allocator: *const lzma_allocator,
-    free_func: unsafe fn(*mut c_void, *const lzma_allocator) -> (),
+    allocator: Allocator<'_>,
+    free_func: unsafe fn(*mut c_void, Allocator<'_>) -> (),
 ) {
     if !(*tree).root.is_null() {
         index_tree_node_end((*tree).root, allocator, free_func);
     }
 }
-unsafe fn index_group_node_free(node: *mut c_void, allocator: *const lzma_allocator) {
+unsafe fn index_group_node_free(node: *mut c_void, allocator: Allocator<'_>) {
     index_group_free(node as *mut index_group, allocator);
 }
 /// Adds a node after the last one, or before the first one if `prepend` is true. A
@@ -255,7 +255,7 @@ unsafe fn index_stream_init(
     uncompressed_base: lzma_vli,
     stream_number: u32,
     block_number_base: lzma_vli,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> *mut index_stream {
     let s: *mut index_stream = crate::alloc::internal_alloc_object::<index_stream>(allocator);
     if s.is_null() {
@@ -275,16 +275,16 @@ unsafe fn index_stream_init(
     (*s).stream_padding = 0;
     s
 }
-unsafe fn index_stream_end(node: *mut c_void, allocator: *const lzma_allocator) {
+unsafe fn index_stream_end(node: *mut c_void, allocator: Allocator<'_>) {
     let s: *mut index_stream = node as *mut index_stream;
     index_tree_end(
         ::core::ptr::addr_of_mut!((*s).groups),
         allocator,
-        index_group_node_free as unsafe fn(*mut c_void, *const lzma_allocator) -> (),
+        index_group_node_free as unsafe fn(*mut c_void, Allocator<'_>) -> (),
     );
     crate::alloc::internal_free(s, allocator);
 }
-unsafe fn index_init_plain(allocator: *const lzma_allocator) -> *mut lzma_index {
+unsafe fn index_init_plain(allocator: Allocator<'_>) -> *mut lzma_index {
     let i: *mut lzma_index = crate::alloc::internal_alloc_object::<lzma_index>(allocator);
     if !i.is_null() {
         index_tree_init(::core::ptr::addr_of_mut!((*i).streams));
@@ -300,7 +300,7 @@ unsafe fn index_init_plain(allocator: *const lzma_allocator) -> *mut lzma_index 
     }
     i
 }
-pub unsafe fn lzma_index_init(allocator: *const lzma_allocator) -> *mut lzma_index {
+pub unsafe fn lzma_index_init(allocator: Allocator<'_>) -> *mut lzma_index {
     let i: *mut lzma_index = index_init_plain(allocator);
     if i.is_null() {
         return core::ptr::null_mut();
@@ -324,12 +324,12 @@ pub unsafe fn lzma_index_init(allocator: *const lzma_allocator) -> *mut lzma_ind
     i
 }
 /// Takes ownership of `i` and frees it.
-pub unsafe fn lzma_index_end(i: NonNull<lzma_index>, allocator: *const lzma_allocator) {
+pub unsafe fn lzma_index_end(i: NonNull<lzma_index>, allocator: Allocator<'_>) {
     let i: *mut lzma_index = i.as_ptr();
     index_tree_end(
         ::core::ptr::addr_of_mut!((*i).streams),
         allocator,
-        index_stream_end as unsafe fn(*mut c_void, *const lzma_allocator) -> (),
+        index_stream_end as unsafe fn(*mut c_void, Allocator<'_>) -> (),
     );
     crate::alloc::internal_free(i, allocator);
 }
@@ -502,7 +502,7 @@ pub unsafe fn lzma_index_stream_padding(i: &mut lzma_index, stream_padding: lzma
 }
 pub unsafe fn lzma_index_append(
     i: &mut lzma_index,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     unpadded_size: lzma_vli,
     uncompressed_size: lzma_vli,
 ) -> lzma_ret {
@@ -600,7 +600,7 @@ mod tests {
     #[test]
     fn index_prealloc_zero_keeps_append_usable() {
         unsafe {
-            let allocator = core::ptr::null();
+            let allocator = Allocator::GLOBAL;
             let index = lzma_index_init(allocator);
             assert!(!index.is_null());
 
@@ -644,7 +644,7 @@ unsafe fn index_cat_helper(info: *const index_cat_info, this: *mut index_stream)
 pub unsafe fn lzma_index_cat(
     dest: &mut lzma_index,
     src: NonNull<lzma_index>,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> lzma_ret {
     let src_ptr: *mut lzma_index = src.as_ptr();
     let src: &lzma_index = &*src_ptr;
@@ -724,7 +724,7 @@ pub unsafe fn lzma_index_cat(
 }
 unsafe fn index_dup_stream(
     src: *const index_stream,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> *mut index_stream {
     if (*src).record_count > PREALLOC_MAX as lzma_vli {
         return core::ptr::null_mut();
@@ -777,10 +777,7 @@ unsafe fn index_dup_stream(
     );
     dest
 }
-pub unsafe fn lzma_index_dup(
-    src: &lzma_index,
-    allocator: *const lzma_allocator,
-) -> *mut lzma_index {
+pub unsafe fn lzma_index_dup(src: &lzma_index, allocator: Allocator<'_>) -> *mut lzma_index {
     let dest: *mut lzma_index = index_init_plain(allocator);
     if dest.is_null() {
         return core::ptr::null_mut();

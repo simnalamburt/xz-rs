@@ -119,7 +119,7 @@ unsafe fn riscv_encode(
 }
 pub(crate) unsafe fn lzma_simple_riscv_encoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_simple_coder_init(
@@ -220,7 +220,7 @@ unsafe fn riscv_decode(
 }
 pub(crate) unsafe fn lzma_simple_riscv_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_simple_coder_init(

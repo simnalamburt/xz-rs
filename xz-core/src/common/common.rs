@@ -19,19 +19,19 @@ pub fn lzma_version_string() -> *const c_char {
     crate::c_str!("5.8.5")
 }
 #[inline]
-pub fn lzma_stream_allocator(strm: &lzma_stream) -> *const lzma_allocator {
+pub fn lzma_stream_allocator(strm: &lzma_stream) -> Allocator<'_> {
     #[cfg(feature = "custom_allocator")]
     {
-        strm.allocator
+        Allocator::from_stream(strm.allocator)
     }
     #[cfg(not(feature = "custom_allocator"))]
     {
         let _ = strm;
-        core::ptr::null()
+        Allocator::GLOBAL
     }
 }
 #[inline]
-pub unsafe fn lzma_alloc_object<T>(allocator: *const lzma_allocator) -> *mut T {
+pub unsafe fn lzma_alloc_object<T>(allocator: Allocator<'_>) -> *mut T {
     debug_assert!(core::mem::align_of::<T>() <= 16);
     crate::alloc::internal_alloc_object::<T>(allocator)
 }
@@ -74,7 +74,7 @@ pub unsafe fn lzma_bufcpy(
 }
 pub unsafe fn lzma_next_filter_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     if core::mem::transmute::<lzma_init_function, uintptr_t>(filters.first().init) != (*next).init {
@@ -90,7 +90,7 @@ pub unsafe fn lzma_next_filter_init(
 }
 pub unsafe fn lzma_next_filter_update(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     reversed_filters: FilterChain<'_>,
 ) -> lzma_ret {
     if reversed_filters.first().id != (*next).id {
@@ -101,7 +101,7 @@ pub unsafe fn lzma_next_filter_update(
     }
     (*next).update(allocator, FilterChain::EMPTY, reversed_filters)
 }
-pub unsafe fn lzma_next_end(next: *mut lzma_next_coder, allocator: *const lzma_allocator) {
+pub unsafe fn lzma_next_end(next: *mut lzma_next_coder, allocator: Allocator<'_>) {
     if (*next).init == 0 {
         return;
     }

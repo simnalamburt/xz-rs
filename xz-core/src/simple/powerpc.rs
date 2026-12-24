@@ -49,7 +49,7 @@ unsafe fn powerpc_code(
 }
 unsafe fn powerpc_coder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
     is_encoder: bool,
 ) -> lzma_ret {
@@ -66,14 +66,14 @@ unsafe fn powerpc_coder_init(
 }
 pub(crate) unsafe fn lzma_simple_powerpc_encoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     powerpc_coder_init(next, allocator, filters, true)
 }
 pub(crate) unsafe fn lzma_simple_powerpc_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     powerpc_coder_init(next, allocator, filters, false)

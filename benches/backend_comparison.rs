@@ -36,6 +36,14 @@ const BACKEND_NAME: &str = "liblzma-sys";
 #[cfg(feature = "xz-sys")]
 const BACKEND_NAME: &str = "xz-sys";
 
+/// What this passes for the default allocator.
+#[cfg(feature = "xz-core")]
+const DEFAULT_ALLOCATOR: xz_core::alloc::Allocator<'static> = xz_core::alloc::Allocator::GLOBAL;
+#[cfg(feature = "liblzma-sys")]
+const DEFAULT_ALLOCATOR: *const liblzma_sys::lzma_allocator = ptr::null();
+#[cfg(feature = "xz-sys")]
+const DEFAULT_ALLOCATOR: *const xz_sys::lzma_allocator = ptr::null();
+
 /// xz-core takes the buffer as a slice; the other two backends take a pointer
 /// and a size. These keep one shape for the shared benches below.
 #[cfg(feature = "xz-core")]
@@ -54,7 +62,7 @@ unsafe fn lzma_crc64(buf: *const u8, size: usize, crc: u64) -> u64 {
 unsafe fn lzma_easy_buffer_encode(
     preset: u32,
     check: xz_core::types::lzma_check,
-    allocator: *const xz_core::types::lzma_allocator,
+    allocator: xz_core::alloc::Allocator<'_>,
     input: *const u8,
     in_size: usize,
     out: *mut u8,
@@ -79,7 +87,7 @@ unsafe fn lzma_easy_buffer_encode(
 unsafe fn lzma_stream_buffer_decode(
     memlimit: &mut u64,
     flags: u32,
-    allocator: *const xz_core::types::lzma_allocator,
+    allocator: xz_core::alloc::Allocator<'_>,
     input: *const u8,
     in_pos: &mut usize,
     in_size: usize,
@@ -119,7 +127,7 @@ unsafe fn backend_encode(input: &[u8]) -> Vec<u8> {
     let ret = lzma_easy_buffer_encode(
         6,
         LZMA_CHECK_CRC64,
-        ptr::null(),
+        DEFAULT_ALLOCATOR,
         input.as_ptr(),
         input.len(),
         out.as_mut_ptr(),
@@ -139,7 +147,7 @@ unsafe fn backend_decode(compressed: &[u8], out_size: usize) -> Vec<u8> {
     let ret = lzma_stream_buffer_decode(
         &mut memlimit,
         0,
-        ptr::null(),
+        DEFAULT_ALLOCATOR,
         compressed.as_ptr(),
         &mut in_pos,
         compressed.len(),

@@ -12,7 +12,7 @@ use core::ptr::NonNull;
 /// owns an allocation from `allocator`.
 pub unsafe fn lzma_block_header_decode(
     block: &mut lzma_block,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: &[u8],
 ) -> lzma_ret {
     if block.filters.is_null() {

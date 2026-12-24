@@ -1028,7 +1028,7 @@ pub unsafe fn lzma_lzma_encoder_reset(
 }
 pub unsafe fn lzma_lzma_encoder_create(
     coder_ptr: &mut *mut lzma_lzma1_encoder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     id: lzma_vli,
     options: *const lzma_options_lzma,
     lz_options: *mut lzma_lz_options,
@@ -1081,7 +1081,7 @@ pub unsafe fn lzma_lzma_encoder_create(
 }
 unsafe fn lzma_encoder_init(
     lz: *mut lzma_lz_encoder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     id: lzma_vli,
     options: *const c_void,
     lz_options: *mut lzma_lz_options,
@@ -1107,7 +1107,7 @@ unsafe fn lzma_encoder_init(
 }
 pub(crate) unsafe fn lzma_lzma_encoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_lz_encoder_init(
@@ -1117,7 +1117,7 @@ pub(crate) unsafe fn lzma_lzma_encoder_init(
         lzma_encoder_init
             as unsafe fn(
                 *mut lzma_lz_encoder,
-                *const lzma_allocator,
+                Allocator<'_>,
                 lzma_vli,
                 *const c_void,
                 *mut lzma_lz_options,

@@ -62,8 +62,7 @@ struct worker_thread {
     pub in_pos: size_t,
     pub out_pos: size_t,
     pub shared: *mut stream_decoder_mt_shared,
-    #[cfg(feature = "custom_allocator")]
-    pub allocator: *const lzma_allocator,
+    pub allocator: Allocator<'static>,
     pub outbuf: *mut lzma_outbuf,
     pub progress_in: size_t,
     pub progress_out: size_t,
@@ -76,31 +75,6 @@ struct worker_thread {
     pub mutex: mythread_mutex,
     pub cond: mythread_cond,
     pub thread_id: mythread,
-}
-#[inline]
-unsafe fn worker_allocator(thr: *const worker_thread) -> *const lzma_allocator {
-    #[cfg(feature = "custom_allocator")]
-    {
-        unsafe { (*thr).allocator }
-    }
-    #[cfg(not(feature = "custom_allocator"))]
-    {
-        let _ = thr;
-        core::ptr::null()
-    }
-}
-#[inline]
-unsafe fn set_worker_allocator(thr: *mut worker_thread, allocator: *const lzma_allocator) {
-    #[cfg(feature = "custom_allocator")]
-    {
-        unsafe {
-            (*thr).allocator = allocator;
-        }
-    }
-    #[cfg(not(feature = "custom_allocator"))]
-    {
-        let _ = (thr, allocator);
-    }
 }
 pub const THR_EXIT: worker_state = 2;
 pub type stream_decoder_mt_seq = c_uint;
@@ -165,11 +139,11 @@ unsafe extern "C" fn worker_decoder(thr_ptr: *mut c_void) -> *mut c_void {
                     crate::alloc::internal_free_array(
                         (*thr).in_0,
                         (*thr).in_size,
-                        worker_allocator(thr),
+                        (*thr).allocator,
                     );
                     lzma_next_end(
                         ::core::ptr::addr_of_mut!((*thr).block_decoder),
-                        worker_allocator(thr),
+                        (*thr).allocator,
                     );
                     mythread_mutex_destroy(::core::ptr::addr_of_mut!((*thr).mutex));
                     mythread_cond_destroy(::core::ptr::addr_of_mut!((*thr).cond));
@@ -197,7 +171,7 @@ unsafe extern "C" fn worker_decoder(thr_ptr: *mut c_void) -> *mut c_void {
         }
         ret = if (*thr).block_decoder.coder.is_some() {
             (*thr).block_decoder.code(
-                worker_allocator(thr),
+                (*thr).allocator,
                 (*thr).in_0,
                 ::core::ptr::addr_of_mut!((*thr).in_pos),
                 in_filled,
@@ -254,11 +228,7 @@ unsafe extern "C" fn worker_decoder(thr_ptr: *mut c_void) -> *mut c_void {
                 mythread_i_434 = 1;
             }
             if ret == LZMA_STREAM_END {
-                crate::alloc::internal_free_array(
-                    (*thr).in_0,
-                    (*thr).in_size,
-                    worker_allocator(thr),
-                );
+                crate::alloc::internal_free_array((*thr).in_0, (*thr).in_size, (*thr).allocator);
                 (*thr).in_0 = core::ptr::null_mut();
             }
             let mut mythread_i_458: c_uint = 0;
@@ -299,7 +269,7 @@ unsafe extern "C" fn worker_decoder(thr_ptr: *mut c_void) -> *mut c_void {
         }
     }
 }
-unsafe fn threads_end(coder: *mut lzma_stream_coder, allocator: *const lzma_allocator) {
+unsafe fn threads_end(coder: *mut lzma_stream_coder, allocator: Allocator<'_>) {
     let mut i: u32 = 0;
     while i < (*coder).threads_initialized {
         let mut mythread_i_502: c_uint = 0;
@@ -367,7 +337,7 @@ unsafe fn threads_stop(coder: *mut lzma_stream_coder) {
 }
 unsafe fn initialize_new_thread(
     coder: *mut lzma_stream_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> lzma_ret {
     if (*coder).threads.is_null() {
         (*coder).threads = crate::alloc::internal_alloc_array::<worker_thread>(
@@ -387,7 +357,7 @@ unsafe fn initialize_new_thread(
             (*thr).state = THR_IDLE;
             (*thr).in_0 = core::ptr::null_mut();
             (*thr).in_size = 0;
-            set_worker_allocator(thr, allocator);
+            (*thr).allocator = allocator.keep();
             (*thr).shared = (*coder).shared;
             (*thr).outbuf = core::ptr::null_mut();
             (*thr).block_decoder = LZMA_NEXT_CODER_INIT;
@@ -409,7 +379,7 @@ unsafe fn initialize_new_thread(
     }
     LZMA_MEM_ERROR
 }
-unsafe fn get_thread(coder: *mut lzma_stream_coder, allocator: *const lzma_allocator) -> lzma_ret {
+unsafe fn get_thread(coder: *mut lzma_stream_coder, allocator: Allocator<'_>) -> lzma_ret {
     let mut mythread_i_608: c_uint = 0;
     while if mythread_i_608 != 0 {
         mythread_mutex_unlock(::core::ptr::addr_of_mut!((*(*coder).shared).mutex));
@@ -447,7 +417,7 @@ unsafe fn get_thread(coder: *mut lzma_stream_coder, allocator: *const lzma_alloc
 }
 unsafe fn read_output_and_wait(
     coder: *mut lzma_stream_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     out: *mut u8,
     out_pos: *mut size_t,
     out_size: size_t,
@@ -570,7 +540,7 @@ unsafe fn read_output_and_wait(
 }
 unsafe fn decode_block_header(
     coder: *mut lzma_stream_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     in_0: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -618,7 +588,7 @@ fn is_direct_mode_needed(size: lzma_vli) -> bool {
 }
 unsafe fn stream_decoder_reset(
     coder: *mut lzma_stream_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> lzma_ret {
     (*coder).index_hash = lzma_index_hash_init((*coder).index_hash, allocator);
     if (*coder).index_hash.is_null() {
@@ -632,7 +602,7 @@ unsafe fn stream_decoder_reset(
 #[inline(never)]
 unsafe fn stream_decode_mt_block_init(
     coder: *mut lzma_stream_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     out: *mut u8,
     out_pos: *mut size_t,
     out_size: size_t,
@@ -696,7 +666,7 @@ unsafe fn stream_decode_mt_block_init(
 #[inline(never)]
 unsafe fn stream_decode_mt_thread_init(
     coder: *mut lzma_stream_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     out: *mut u8,
     out_pos: *mut size_t,
     out_size: size_t,
@@ -869,7 +839,7 @@ unsafe fn stream_decode_mt_thread_init(
 
 unsafe fn stream_decode_mt(
     coder: &mut lzma_stream_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     in_0: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -1324,7 +1294,7 @@ unsafe fn stream_decode_mt(
         }
     }
 }
-unsafe fn stream_decoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const lzma_allocator) {
+unsafe fn stream_decoder_mt_end(coder: &mut lzma_stream_coder, allocator: Allocator<'_>) {
     threads_end(coder, allocator);
     lzma_outq_end(::core::ptr::addr_of_mut!(coder.outq), allocator);
     lzma_next_end(::core::ptr::addr_of_mut!(coder.block_decoder), allocator);
@@ -1434,7 +1404,7 @@ unsafe fn stream_decoder_mt_get_progress(
 /// set.
 unsafe fn stream_decoder_mt_create_coder(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> *mut lzma_stream_coder {
     let coder = crate::alloc::internal_alloc_object::<lzma_stream_coder>(allocator);
     let shared = crate::alloc::internal_alloc_object::<stream_decoder_mt_shared>(allocator);
@@ -1459,7 +1429,7 @@ unsafe fn stream_decoder_mt_create_coder(
 }
 unsafe fn stream_decoder_mt_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     options: &lzma_mt,
 ) -> lzma_ret {
     let mut coder: *mut lzma_stream_coder = core::ptr::null_mut();
@@ -1470,21 +1440,21 @@ unsafe fn stream_decoder_mt_init(
         return LZMA_OPTIONS_ERROR;
     }
     if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, &lzma_mt) -> lzma_ret>,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret>,
         uintptr_t,
     >(Some(
         stream_decoder_mt_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, &lzma_mt) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret,
     )) != (*next).init
     {
         lzma_next_end(next, allocator);
     }
     (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, &lzma_mt) -> lzma_ret>,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret>,
         uintptr_t,
     >(Some(
         stream_decoder_mt_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, &lzma_mt) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret,
     ));
     coder = (*next).coder_as::<lzma_stream_coder>();
     if coder.is_null() {
@@ -1564,7 +1534,7 @@ unsafe fn stream_decoder_mt_init(
 impl NextCoder for lzma_stream_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -1577,7 +1547,7 @@ impl NextCoder for lzma_stream_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         stream_decoder_mt_end(self, allocator)
     }
     unsafe fn get_check(&self) -> Option<lzma_check> {

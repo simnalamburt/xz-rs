@@ -47,7 +47,7 @@ unsafe fn arm_code(
 }
 unsafe fn arm_coder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
     is_encoder: bool,
 ) -> lzma_ret {
@@ -64,14 +64,14 @@ unsafe fn arm_coder_init(
 }
 pub(crate) unsafe fn lzma_simple_arm_encoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     arm_coder_init(next, allocator, filters, true)
 }
 pub(crate) unsafe fn lzma_simple_arm_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     arm_coder_init(next, allocator, filters, false)

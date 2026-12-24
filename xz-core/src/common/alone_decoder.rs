@@ -21,7 +21,7 @@ pub const SEQ_DICTIONARY_SIZE: alone_decoder_seq = 1;
 pub const SEQ_PROPERTIES: alone_decoder_seq = 0;
 unsafe fn alone_decode(
     coder: &mut lzma_alone_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -107,7 +107,7 @@ unsafe fn alone_decode(
                         lzma_lzma_decoder_init
                             as unsafe fn(
                                 *mut lzma_next_coder,
-                                *const lzma_allocator,
+                                Allocator<'_>,
                                 CoderChain<'_>,
                             ) -> lzma_ret,
                     ),
@@ -133,7 +133,7 @@ unsafe fn alone_decode(
     }
     LZMA_OK
 }
-unsafe fn alone_decoder_end(coder: &mut lzma_alone_coder, allocator: *const lzma_allocator) {
+unsafe fn alone_decoder_end(coder: &mut lzma_alone_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
 }
 unsafe fn alone_decoder_memconfig(
@@ -154,26 +154,26 @@ unsafe fn alone_decoder_memconfig(
 }
 pub(crate) unsafe fn lzma_alone_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     memlimit: u64,
     picky: bool,
 ) -> lzma_ret {
     if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, bool) -> lzma_ret>,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, bool) -> lzma_ret>,
         uintptr_t,
     >(Some(
         lzma_alone_decoder_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, bool) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, bool) -> lzma_ret,
     )) != (*next).init
     {
         lzma_next_end(next, allocator);
     }
     (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, bool) -> lzma_ret>,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, bool) -> lzma_ret>,
         uintptr_t,
     >(Some(
         lzma_alone_decoder_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, bool) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, bool) -> lzma_ret,
     ));
     let mut coder: *mut lzma_alone_coder = (*next).coder_as::<lzma_alone_coder>();
     if coder.is_null() {
@@ -203,7 +203,7 @@ pub(crate) unsafe fn lzma_alone_decoder_init(
 impl NextCoder for lzma_alone_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -216,7 +216,7 @@ impl NextCoder for lzma_alone_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         alone_decoder_end(self, allocator)
     }
     unsafe fn memconfig(

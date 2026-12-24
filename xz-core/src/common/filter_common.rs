@@ -118,10 +118,7 @@ fn filter_options_size(id: lzma_vli) -> Option<size_t> {
     None
 }
 
-pub(crate) unsafe fn lzma_filter_options_free(
-    filter: lzma_filter,
-    allocator: *const lzma_allocator,
-) {
+pub(crate) unsafe fn lzma_filter_options_free(filter: lzma_filter, allocator: Allocator<'_>) {
     if filter.options.is_null() {
         return;
     }
@@ -137,7 +134,7 @@ pub(crate) unsafe fn lzma_filter_options_free(
 pub unsafe fn lzma_filters_copy(
     src: FilterChain<'_>,
     real_dest: NonNull<lzma_filter>,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> lzma_ret {
     let src = src.as_ptr();
     let mut dest: [lzma_filter; 5] = [lzma_filter {
@@ -206,7 +203,7 @@ pub unsafe fn lzma_filters_copy(
 /// # Safety
 /// `filters` must hold a chain that `LZMA_VLI_UNKNOWN` ends, and every `options` own
 /// an allocation from `allocator`.
-pub unsafe fn lzma_filters_free(filters: NonNull<lzma_filter>, allocator: *const lzma_allocator) {
+pub unsafe fn lzma_filters_free(filters: NonNull<lzma_filter>, allocator: Allocator<'_>) {
     let filters = filters.as_ptr();
     let mut i: size_t = 0;
     while (*filters.add(i)).id != LZMA_VLI_UNKNOWN {
@@ -256,7 +253,7 @@ pub unsafe fn lzma_validate_chain(filters: FilterChain<'_>, count: &mut size_t) 
 }
 pub unsafe fn lzma_raw_coder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     options: FilterChain<'_>,
     coder_find: unsafe fn(lzma_vli) -> *const lzma_filter_coder,
     is_encoder: bool,

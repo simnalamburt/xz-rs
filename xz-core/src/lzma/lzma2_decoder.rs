@@ -181,15 +181,12 @@ pub(crate) unsafe fn lzma2_decode(
     }
     LZMA_OK
 }
-pub(crate) unsafe fn lzma2_decoder_end(
-    coder: &mut lzma_lzma2_coder,
-    allocator: *const lzma_allocator,
-) {
+pub(crate) unsafe fn lzma2_decoder_end(coder: &mut lzma_lzma2_coder, allocator: Allocator<'_>) {
     coder.lzma.end(allocator);
 }
 unsafe fn lzma2_decoder_init(
     lz: *mut lzma_lz_decoder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     _id: lzma_vli,
     opt: *const c_void,
     lz_options: *mut lzma_lz_options,
@@ -220,7 +217,7 @@ unsafe fn lzma2_decoder_init(
 }
 pub(crate) unsafe fn lzma_lzma2_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_lz_decoder_init(
@@ -230,7 +227,7 @@ pub(crate) unsafe fn lzma_lzma2_decoder_init(
         lzma2_decoder_init
             as unsafe fn(
                 *mut lzma_lz_decoder,
-                *const lzma_allocator,
+                Allocator<'_>,
                 lzma_vli,
                 *const c_void,
                 *mut lzma_lz_options,
@@ -243,7 +240,7 @@ pub(crate) unsafe fn lzma_lzma2_decoder_memusage(options: *const c_void) -> u64 
 }
 pub(crate) unsafe fn lzma_lzma2_props_decode(
     options: *mut *mut c_void,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     props: *const u8,
     props_size: size_t,
 ) -> lzma_ret {

@@ -15,7 +15,7 @@ pub struct lzma_auto_coder {
 }
 unsafe fn auto_decode(
     coder: &mut lzma_auto_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -89,7 +89,7 @@ unsafe fn auto_decode(
         LZMA_OK
     }
 }
-unsafe fn auto_decoder_end(coder: &mut lzma_auto_coder, allocator: *const lzma_allocator) {
+unsafe fn auto_decoder_end(coder: &mut lzma_auto_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
 }
 unsafe fn auto_decoder_get_check(coder: &lzma_auto_coder) -> lzma_check {
@@ -146,26 +146,24 @@ unsafe fn auto_decoder_memconfig(
 }
 unsafe fn auto_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     memlimit: u64,
     flags: u32,
 ) -> lzma_ret {
     if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u32) -> lzma_ret>,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret>,
         uintptr_t,
     >(Some(
-        auto_decoder_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u32) -> lzma_ret,
+        auto_decoder_init as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret,
     )) != (*next).init
     {
         lzma_next_end(next, allocator);
     }
     (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u32) -> lzma_ret>,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret>,
         uintptr_t,
     >(Some(
-        auto_decoder_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u32) -> lzma_ret,
+        auto_decoder_init as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret,
     ));
     if flags & !(LZMA_SUPPORTED_FLAGS as u32) != 0 {
         return LZMA_OPTIONS_ERROR;
@@ -203,7 +201,7 @@ unsafe fn auto_decoder_init(
 impl NextCoder for lzma_auto_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -216,7 +214,7 @@ impl NextCoder for lzma_auto_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         auto_decoder_end(self, allocator)
     }
     unsafe fn get_check(&self) -> Option<lzma_check> {

@@ -21,7 +21,7 @@ fn decode_buffer(coder: &mut lzma_delta_coder, buffer: &mut [u8]) {
 }
 unsafe fn delta_decode(
     coder: &mut lzma_delta_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -46,7 +46,7 @@ unsafe fn delta_decode(
 }
 pub(crate) unsafe fn lzma_delta_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_delta_coder_init::<lzma_delta_decoder>(next, allocator, filters)
@@ -64,7 +64,7 @@ impl DeltaCoder for lzma_delta_decoder {
 impl NextCoder for lzma_delta_decoder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -85,13 +85,13 @@ impl NextCoder for lzma_delta_decoder {
             action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         delta_coder_end(&mut self.0, allocator)
     }
 }
 pub(crate) unsafe fn lzma_delta_props_decode(
     options: *mut *mut c_void,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     props: *const u8,
     props_size: size_t,
 ) -> lzma_ret {

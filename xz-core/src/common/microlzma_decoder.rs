@@ -13,7 +13,7 @@ pub struct lzma_microlzma_coder {
 }
 unsafe fn microlzma_decode(
     coder: &mut lzma_microlzma_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     mut in_size: size_t,
@@ -75,7 +75,7 @@ unsafe fn microlzma_decode(
                     lzma_lzma_decoder_init
                         as unsafe fn(
                             *mut lzma_next_coder,
-                            *const lzma_allocator,
+                            Allocator<'_>,
                             CoderChain<'_>,
                         ) -> lzma_ret,
                 ),
@@ -137,54 +137,33 @@ unsafe fn microlzma_decode(
     }
     ret
 }
-unsafe fn microlzma_decoder_end(
-    coder: &mut lzma_microlzma_coder,
-    allocator: *const lzma_allocator,
-) {
+unsafe fn microlzma_decoder_end(coder: &mut lzma_microlzma_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.lzma), allocator);
 }
 unsafe fn microlzma_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     comp_size: u64,
     uncomp_size: u64,
     uncomp_size_is_exact: bool,
     dict_size: u32,
 ) -> lzma_ret {
     if core::mem::transmute::<
-        Option<
-            unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u64, bool, u32) -> lzma_ret,
-        >,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u64, bool, u32) -> lzma_ret>,
         uintptr_t,
     >(Some(
         microlzma_decoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                *const lzma_allocator,
-                u64,
-                u64,
-                bool,
-                u32,
-            ) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u64, bool, u32) -> lzma_ret,
     )) != (*next).init
     {
         lzma_next_end(next, allocator);
     }
     (*next).init = core::mem::transmute::<
-        Option<
-            unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u64, bool, u32) -> lzma_ret,
-        >,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u64, bool, u32) -> lzma_ret>,
         uintptr_t,
     >(Some(
         microlzma_decoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                *const lzma_allocator,
-                u64,
-                u64,
-                bool,
-                u32,
-            ) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u64, bool, u32) -> lzma_ret,
     ));
     let mut coder: *mut lzma_microlzma_coder = (*next).coder_as::<lzma_microlzma_coder>();
     if coder.is_null() {
@@ -208,7 +187,7 @@ unsafe fn microlzma_decoder_init(
 impl NextCoder for lzma_microlzma_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -221,7 +200,7 @@ impl NextCoder for lzma_microlzma_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         microlzma_decoder_end(self, allocator)
     }
 }

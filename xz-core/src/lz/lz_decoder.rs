@@ -107,7 +107,7 @@ impl lzma_lz_decoder {
     }
 
     #[inline]
-    pub unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    pub unsafe fn end(&mut self, allocator: Allocator<'_>) {
         match *self {
             Self::Lzma1(coder) => crate::alloc::internal_free(coder, allocator),
             Self::Lzma2(coder) => {
@@ -188,7 +188,7 @@ unsafe fn decode_buffer(
 }
 unsafe fn lz_decode(
     coder: &mut lzma_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -248,7 +248,7 @@ unsafe fn lz_decode(
     }
     LZMA_OK
 }
-unsafe fn lz_decoder_end(coder: &mut lzma_coder, allocator: *const lzma_allocator) {
+unsafe fn lz_decoder_end(coder: &mut lzma_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
     crate::alloc::internal_free_array(
         coder.dict.buf,
@@ -259,11 +259,11 @@ unsafe fn lz_decoder_end(coder: &mut lzma_coder, allocator: *const lzma_allocato
 }
 pub unsafe fn lzma_lz_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
     lz_init: unsafe fn(
         *mut lzma_lz_decoder,
-        *const lzma_allocator,
+        Allocator<'_>,
         lzma_vli,
         *const c_void,
         *mut lzma_lz_options,
@@ -361,7 +361,7 @@ pub unsafe fn lzma_lz_decoder_init(
 impl NextCoder for lzma_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -374,7 +374,7 @@ impl NextCoder for lzma_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         lz_decoder_end(self, allocator)
     }
 }

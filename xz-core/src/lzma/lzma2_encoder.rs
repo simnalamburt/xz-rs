@@ -248,10 +248,7 @@ pub(crate) unsafe fn lzma2_encode(
     }
     LZMA_OK
 }
-pub(crate) unsafe fn lzma2_encoder_end(
-    coder: &mut lzma_lzma2_coder,
-    allocator: *const lzma_allocator,
-) {
+pub(crate) unsafe fn lzma2_encoder_end(coder: &mut lzma_lzma2_coder, allocator: Allocator<'_>) {
     crate::alloc::internal_free(coder.lzma, allocator);
 }
 pub(crate) unsafe fn lzma2_encoder_options_update(
@@ -283,7 +280,7 @@ pub(crate) unsafe fn lzma2_encoder_options_update(
 }
 unsafe fn lzma2_encoder_init(
     lz: *mut lzma_lz_encoder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     _id: lzma_vli,
     options: *const c_void,
     lz_options: *mut lzma_lz_options,
@@ -330,7 +327,7 @@ unsafe fn lzma2_encoder_init(
 }
 pub(crate) unsafe fn lzma_lzma2_encoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     lzma_lz_encoder_init(
@@ -340,7 +337,7 @@ pub(crate) unsafe fn lzma_lzma2_encoder_init(
         lzma2_encoder_init
             as unsafe fn(
                 *mut lzma_lz_encoder,
-                *const lzma_allocator,
+                Allocator<'_>,
                 lzma_vli,
                 *const c_void,
                 *mut lzma_lz_options,
