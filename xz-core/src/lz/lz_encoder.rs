@@ -1,10 +1,20 @@
 use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::lz::lz_encoder_mf::{
-    lzma_mf_bt2_find, lzma_mf_bt2_skip, lzma_mf_bt3_find, lzma_mf_bt3_skip, lzma_mf_bt4_find,
-    lzma_mf_bt4_skip, lzma_mf_hc3_find, lzma_mf_hc3_skip, lzma_mf_hc4_find, lzma_mf_hc4_skip,
+    LZ_PF_OFF, lzma_mf_bt2_find, lzma_mf_bt2_skip, lzma_mf_bt3_find, lzma_mf_bt3_skip,
+    lzma_mf_bt4_find, lzma_mf_bt4_skip, lzma_mf_hc3_find, lzma_mf_hc3_skip, lzma_mf_hc4_find,
+    lzma_mf_hc4_skip,
 };
 use crate::lzma::lzma2_encoder::lzma_lzma2_coder;
 use crate::types::*;
+
+/// `lzma_memcmplen` and the prefetching of the match finders can read this many
+/// bytes past the data in the buffer. They are allocated and initialized for
+/// that, though their values change nothing.
+const LZ_EXTRA_SIZE: u32 = if LZ_PF_OFF > LZMA_MEMCMPLEN_EXTRA {
+    LZ_PF_OFF
+} else {
+    LZMA_MEMCMPLEN_EXTRA
+};
 
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -85,7 +95,7 @@ unsafe fn fill_window(
     core::ptr::write_bytes(
         (*coder).mf.buffer.add(write_pos) as *mut u8,
         0 as u8,
-        LZMA_MEMCMPLEN_EXTRA as usize,
+        LZ_EXTRA_SIZE as usize,
     );
     if ret == LZMA_STREAM_END {
         ret = LZMA_OK;
@@ -237,7 +247,7 @@ unsafe fn lz_encoder_prepare(
     if !(*mf).buffer.is_null() && old_size != (*mf).size {
         crate::alloc::internal_free_array(
             (*mf).buffer,
-            (old_size + LZMA_MEMCMPLEN_EXTRA) as size_t,
+            (old_size + LZ_EXTRA_SIZE) as size_t,
             allocator,
         );
         (*mf).buffer = core::ptr::null_mut();
@@ -327,7 +337,7 @@ unsafe fn lz_encoder_init(
 ) -> bool {
     if (*mf).buffer.is_null() {
         (*mf).buffer = crate::alloc::internal_alloc_array::<u8>(
-            ((*mf).size + LZMA_MEMCMPLEN_EXTRA) as size_t,
+            ((*mf).size + LZ_EXTRA_SIZE) as size_t,
             allocator,
         );
         if (*mf).buffer.is_null() {
@@ -374,11 +384,10 @@ unsafe fn lz_encoder_init(
             (*mf).buffer as *mut u8,
             (*mf).write_pos as size_t,
         );
-        // As in fill_window: lzma_memcmplen reads these and ignores them.
         core::ptr::write_bytes(
             (*mf).buffer.offset((*mf).write_pos as isize),
             0,
-            LZMA_MEMCMPLEN_EXTRA as usize,
+            LZ_EXTRA_SIZE as usize,
         );
         (*mf).action = LZMA_SYNC_FLUSH;
         ((*mf).skip)(mf, (*mf).write_pos);
@@ -415,7 +424,7 @@ pub fn lzma_lz_encoder_memusage(lz_options: &lzma_lz_options) -> u64 {
     if unsafe { lz_encoder_prepare(::core::ptr::addr_of_mut!(mf), core::ptr::null(), lz_options) } {
         return UINT64_MAX;
     }
-    // mf.size, not mf.size + LZMA_MEMCMPLEN_EXTRA: lz_encoder.c reports the
+    // mf.size, not mf.size + LZ_EXTRA_SIZE: lz_encoder.c reports the
     // same figure and leaves the tail padding out of the estimate. The buffer
     // is still allocated with the padding, so this under-reports by EXTRA
     // bytes exactly as the C original does.
@@ -429,7 +438,7 @@ unsafe fn lz_encoder_end(coder: &mut lzma_coder, allocator: *const lzma_allocato
     crate::alloc::internal_free_array(coder.mf.hash, coder.mf.hash_count as size_t, allocator);
     crate::alloc::internal_free_array(
         coder.mf.buffer,
-        (coder.mf.size + LZMA_MEMCMPLEN_EXTRA) as size_t,
+        (coder.mf.size + LZ_EXTRA_SIZE) as size_t,
         allocator,
     );
     coder.lz.end(allocator);
