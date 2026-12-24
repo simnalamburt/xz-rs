@@ -310,10 +310,15 @@ pub(crate) unsafe fn lzma_lzip_decoder_init(
         }
         (*next).set_coder(coder);
         (*coder).lzma_decoder = LZMA_NEXT_CODER_INIT;
+        (*coder).memusage = LZMA_MEMUSAGE_BASE;
+    }
+    // Do not keep what an earlier use left allocated if it is over the new limit.
+    if (*coder).memusage > memlimit {
+        lzma_next_end(::core::ptr::addr_of_mut!((*coder).lzma_decoder), allocator);
+        (*coder).memusage = LZMA_MEMUSAGE_BASE;
     }
     (*coder).sequence = SEQ_ID_STRING;
     (*coder).memlimit = if 1 > memlimit { 1 } else { memlimit };
-    (*coder).memusage = LZMA_MEMUSAGE_BASE;
     (*coder).tell_any_check = flags & LZMA_TELL_ANY_CHECK as u32 != 0;
     (*coder).ignore_check = flags & LZMA_IGNORE_CHECK as u32 != 0;
     (*coder).concatenated = flags & LZMA_CONCATENATED as u32 != 0;

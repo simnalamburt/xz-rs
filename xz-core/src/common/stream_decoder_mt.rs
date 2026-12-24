@@ -1513,6 +1513,11 @@ unsafe fn stream_decoder_mt_init(
         allocator,
     );
     threads_end(coder, allocator);
+    // The decoder of the direct mode is kept unless it is over the new limit.
+    if (*coder).mem_direct_mode > options.memlimit_stop {
+        lzma_next_end(::core::ptr::addr_of_mut!((*coder).block_decoder), allocator);
+        (*coder).mem_direct_mode = 0;
+    }
     (*(*coder).shared).mem_in_use = 0;
     (*(*coder).shared).mem_cached = 0;
     (*coder).mem_next_block = 0;
