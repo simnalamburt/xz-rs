@@ -84,6 +84,8 @@ fn bsr32(n: u32) -> u32 {
 fn ctz32(n: u32) -> u32 {
     n.trailing_zeros() as i32 as u32
 }
+/// Maximum number of Streams in an lzma_index: `index_tree.count` is a `u32`.
+pub const STREAMS_MAX: u32 = u32::MAX;
 pub const INDEX_GROUP_SIZE: u32 = 512;
 pub const PREALLOC_MAX: usize = (SIZE_MAX as usize)
     .wrapping_sub(core::mem::size_of::<index_group>())
@@ -273,9 +275,11 @@ pub unsafe fn lzma_index_end(i: NonNull<lzma_index>, allocator: *const lzma_allo
     );
     crate::alloc::internal_free(i, allocator);
 }
-pub fn lzma_index_prealloc(i: &mut lzma_index, mut records: lzma_vli) {
+/// Returns `false` if so many Records cannot be allocated.
+#[must_use]
+pub fn lzma_index_prealloc(i: &mut lzma_index, mut records: lzma_vli) -> bool {
     if records > PREALLOC_MAX as lzma_vli {
-        records = PREALLOC_MAX as lzma_vli;
+        return false;
     }
 
     // If index_decoder.c calls us with records == 0, it's decoding
@@ -300,6 +304,7 @@ pub fn lzma_index_prealloc(i: &mut lzma_index, mut records: lzma_vli) {
     }
 
     i.prealloc = records as size_t;
+    true
 }
 pub fn lzma_index_memusage(streams: lzma_vli, blocks: lzma_vli) -> u64 {
     let alloc_overhead: size_t = (4_usize).wrapping_mul(core::mem::size_of::<*mut c_void>());
@@ -321,7 +326,7 @@ pub fn lzma_index_memusage(streams: lzma_vli, blocks: lzma_vli) -> u64 {
         (core::mem::size_of::<lzma_index>()).wrapping_add(alloc_overhead as usize) as u64;
     let limit: u64 = (UINT64_MAX).wrapping_sub(index_base);
     if streams == 0
-        || streams > UINT32_MAX as lzma_vli
+        || streams > STREAMS_MAX as lzma_vli
         || blocks > LZMA_VLI_MAX
         || streams > limit.wrapping_div(stream_base as u64)
         || groups > limit.wrapping_div(group_base as u64)
@@ -467,7 +472,9 @@ pub unsafe fn lzma_index_append(
     };
     let index_list_size_add: u32 =
         lzma_vli_size(unpadded_size) as u32 + lzma_vli_size(uncompressed_size) as u32;
-    if uncompressed_base.wrapping_add(uncompressed_size) > LZMA_VLI_MAX {
+    // The total of all Streams, not only of the last one.
+    debug_assert!(uncompressed_base <= i.uncompressed_size);
+    if i.uncompressed_size.wrapping_add(uncompressed_size) > LZMA_VLI_MAX {
         return LZMA_DATA_ERROR;
     }
     if compressed_base.wrapping_add(unpadded_size) > UNPADDED_SIZE_MAX {
@@ -521,6 +528,9 @@ pub unsafe fn lzma_index_append(
     i.uncompressed_size += uncompressed_size;
     i.record_count += 1;
     i.index_list_size += index_list_size_add as lzma_vli;
+    debug_assert!(i.total_size <= LZMA_VLI_MAX);
+    debug_assert!(i.uncompressed_size <= LZMA_VLI_MAX);
+    debug_assert!(i.index_list_size <= LZMA_BACKWARD_SIZE_MAX);
     LZMA_OK
 }
 
@@ -535,7 +545,7 @@ mod tests {
             let index = lzma_index_init(allocator);
             assert!(!index.is_null());
 
-            lzma_index_prealloc(c_mut(index), 0);
+            assert!(lzma_index_prealloc(c_mut(index), 0));
             assert_eq!((*index).prealloc, INDEX_GROUP_SIZE as size_t);
 
             let ret = lzma_index_append(c_mut(index), allocator, UNPADDED_SIZE_MIN, 0);
@@ -568,8 +578,17 @@ pub unsafe fn lzma_index_cat(
 ) -> lzma_ret {
     let src_ptr: *mut lzma_index = src.as_ptr();
     let src: &lzma_index = &*src_ptr;
+    if STREAMS_MAX - dest.streams.count < src.streams.count {
+        return LZMA_DATA_ERROR;
+    }
+    // An index that is over the limits cannot be made, so neither is unknown.
     let dest_file_size: lzma_vli = lzma_index_file_size(dest);
-    if dest_file_size.wrapping_add(lzma_index_file_size(src)) > LZMA_VLI_MAX
+    let src_file_size: lzma_vli = lzma_index_file_size(src);
+    debug_assert!(dest_file_size != LZMA_VLI_UNKNOWN && src_file_size != LZMA_VLI_UNKNOWN);
+    if dest_file_size == LZMA_VLI_UNKNOWN || src_file_size == LZMA_VLI_UNKNOWN {
+        return LZMA_PROG_ERROR;
+    }
+    if dest_file_size.wrapping_add(src_file_size) > LZMA_VLI_MAX
         || dest.uncompressed_size.wrapping_add(src.uncompressed_size) > LZMA_VLI_MAX
     {
         return LZMA_DATA_ERROR;
@@ -692,6 +711,7 @@ pub unsafe fn lzma_index_dup(
     (*dest).total_size = src.total_size;
     (*dest).record_count = src.record_count;
     (*dest).index_list_size = src.index_list_size;
+    (*dest).checks = src.checks;
     let mut srcstream: *const index_stream = src.streams.leftmost as *const index_stream;
     loop {
         let deststream: *mut index_stream = index_dup_stream(srcstream, allocator);

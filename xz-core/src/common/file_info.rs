@@ -266,6 +266,7 @@ unsafe fn file_info_decode(
                     allocator,
                     NonNull::new_unchecked(coder.this_index),
                     coder.memlimit - memused,
+                    coder.footer_flags.backward_size,
                 );
                 if ret != LZMA_OK {
                     return ret;
@@ -422,7 +423,12 @@ unsafe fn file_info_decoder_memconfig(
             return LZMA_PROG_ERROR;
         }
     }
-    *memusage = combined_index_memusage + this_index_memusage;
+    // One is limited by what could be allocated and the other by Backward Size, so
+    // the sum shouldn't overflow.
+    let Some(sum) = combined_index_memusage.checked_add(this_index_memusage) else {
+        return LZMA_PROG_ERROR;
+    };
+    *memusage = sum;
     if *memusage == 0 {
         *memusage = lzma_index_memusage(1, 0);
     }

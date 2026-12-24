@@ -13,15 +13,16 @@ use xz_core::types::{
 use xz_sys::{
     LZMA_BACKWARD_SIZE_MIN, LZMA_BUF_ERROR, LZMA_CHECK_CRC32, LZMA_CHECK_CRC64, LZMA_CHECK_NONE,
     LZMA_CHECK_SHA256, LZMA_DATA_ERROR, LZMA_FINISH, LZMA_MEMLIMIT_ERROR, LZMA_OK, LZMA_PROG_ERROR,
-    LZMA_STREAM_END, LZMA_STREAM_HEADER_SIZE, LZMA_VLI_MAX, lzma_allocator, lzma_check, lzma_code,
-    lzma_crc32, lzma_end, lzma_index, lzma_index_append, lzma_index_block_count,
-    lzma_index_buffer_decode, lzma_index_buffer_encode, lzma_index_cat, lzma_index_checks,
-    lzma_index_decoder, lzma_index_dup, lzma_index_encoder, lzma_index_end, lzma_index_file_size,
-    lzma_index_init, lzma_index_iter, lzma_index_iter_init, lzma_index_iter_locate,
-    lzma_index_iter_next, lzma_index_iter_rewind, lzma_index_memusage, lzma_index_memused,
-    lzma_index_size, lzma_index_stream_count, lzma_index_stream_flags, lzma_index_stream_padding,
-    lzma_index_stream_size, lzma_index_total_size, lzma_index_uncompressed_size, lzma_ret,
-    lzma_stream, lzma_stream_flags, lzma_vli, lzma_vli_decode,
+    LZMA_RUN, LZMA_STREAM_END, LZMA_STREAM_HEADER_SIZE, LZMA_VLI_MAX, lzma_allocator, lzma_check,
+    lzma_code, lzma_crc32, lzma_end, lzma_file_info_decoder, lzma_index, lzma_index_append,
+    lzma_index_block_count, lzma_index_buffer_decode, lzma_index_buffer_encode, lzma_index_cat,
+    lzma_index_checks, lzma_index_decoder, lzma_index_dup, lzma_index_encoder, lzma_index_end,
+    lzma_index_file_size, lzma_index_init, lzma_index_iter, lzma_index_iter_init,
+    lzma_index_iter_locate, lzma_index_iter_next, lzma_index_iter_rewind, lzma_index_memusage,
+    lzma_index_memused, lzma_index_size, lzma_index_stream_count, lzma_index_stream_flags,
+    lzma_index_stream_padding, lzma_index_stream_size, lzma_index_total_size,
+    lzma_index_uncompressed_size, lzma_memusage, lzma_ret, lzma_stream, lzma_stream_flags,
+    lzma_vli, lzma_vli_decode,
 };
 
 const MEMLIMIT: u64 = 1 << 20;
@@ -61,6 +62,7 @@ fn test_lzma_index_memusage() {
 
     // The maximum number of Streams should be UINT32_MAX in the
     // current implementation even though the parameter is lzma_vli.
+    assert!(lzma_index_memusage(UINT32_MAX as lzma_vli, 1) < UINT64_MAX / 8);
     assert_eq!(
         lzma_index_memusage(UINT32_MAX as lzma_vli + 1, 1),
         UINT64_MAX
@@ -221,6 +223,35 @@ fn test_lzma_index_append() {
         );
 
         lzma_index_end(idx, ptr::null());
+
+        // Test the .xz file size, then the uncompressed size, growing too
+        // large in a concatenated case. The latter was not detected in
+        // liblzma <= 5.8.4.
+        for (unpadded, uncompressed, more) in [
+            (UNPADDED_SIZE_MAX - 100, 2, (55555, 3)),
+            (
+                UNPADDED_SIZE_MIN,
+                LZMA_VLI_MAX - 5,
+                (UNPADDED_SIZE_MIN, 55555),
+            ),
+        ] {
+            let first = lzma_index_init(ptr::null());
+            assert_eq!(
+                lzma_index_append(first, ptr::null(), unpadded, uncompressed),
+                LZMA_OK
+            );
+            let second = lzma_index_init(ptr::null());
+            assert_eq!(
+                lzma_index_append(second, ptr::null(), UNPADDED_SIZE_MIN, 1),
+                LZMA_OK
+            );
+            assert_eq!(lzma_index_cat(first, second, ptr::null()), LZMA_OK);
+            assert_eq!(
+                lzma_index_append(first, ptr::null(), more.0, more.1),
+                LZMA_DATA_ERROR
+            );
+            lzma_index_end(first, ptr::null());
+        }
 
         // Currently not testing for error case when the size of the Index
         // grows too large to be stored. This was not practical to test for
@@ -1246,6 +1277,18 @@ fn test_lzma_index_iter_locate() {
         );
         assert_eq!(iter.block.uncompressed_file_offset, 0);
 
+        let idx2 = lzma_index_init(ptr::null());
+        assert_eq!(lzma_index_append(idx2, ptr::null(), 16, 1), LZMA_OK);
+        assert_eq!(lzma_index_cat(idx, idx2, ptr::null()), LZMA_OK);
+        assert_eq!(lzma_index_iter_locate(&mut iter, 0), 0);
+        assert_eq!(iter.block.total_size, 16);
+        assert_eq!(iter.block.uncompressed_size, 1);
+        assert_eq!(
+            iter.block.compressed_file_offset,
+            STREAM_HEADER + group_multiple as lzma_vli * 8
+        );
+        assert_eq!(iter.block.uncompressed_file_offset, 0);
+
         lzma_index_end(idx, ptr::null());
     }
 }
@@ -1384,6 +1427,9 @@ fn test_lzma_index_dup() {
         let idx = lzma_index_init(ptr::null());
         assert!(!idx.is_null());
 
+        let mut flags = stream_flags_with_check(LZMA_CHECK_CRC32);
+        assert_eq!(lzma_index_stream_flags(idx, &flags), LZMA_OK);
+
         // Test for the bug fix 21515d79d778b8730a434f151b07202d52a04611:
         // Fix lzma_index_dup() for empty Streams.
         assert_eq!(lzma_index_stream_padding(idx, 4), LZMA_OK);
@@ -1414,10 +1460,16 @@ fn test_lzma_index_dup() {
         let second = lzma_index_init(ptr::null());
         assert!(!second.is_null());
 
+        flags.check = LZMA_CHECK_CRC64;
+        assert_eq!(lzma_index_stream_flags(second, &flags), LZMA_OK);
+
         assert_eq!(lzma_index_stream_padding(second, 16), LZMA_OK);
 
         let third = lzma_index_init(ptr::null());
         assert!(!third.is_null());
+
+        flags.check = LZMA_CHECK_SHA256;
+        assert_eq!(lzma_index_stream_flags(third, &flags), LZMA_OK);
 
         assert_eq!(
             lzma_index_append(third, ptr::null(), UNPADDED_SIZE_MIN * 10, 40),
@@ -1438,8 +1490,26 @@ fn test_lzma_index_dup() {
         copy = lzma_index_dup(idx, ptr::null());
         assert!(!copy.is_null());
         assert!(index_is_equal(idx, copy));
+        assert_eq!(lzma_index_checks(copy), lzma_index_checks(idx));
 
-        lzma_index_end(copy, ptr::null());
+        let file_size = lzma_index_file_size(idx);
+        let uncomp_size = lzma_index_uncompressed_size(idx);
+        let block_count = lzma_index_block_count(idx);
+
+        assert_eq!(lzma_index_append(copy, ptr::null(), 11, 22), LZMA_OK);
+        assert_eq!(lzma_index_cat(idx, copy, ptr::null()), LZMA_OK);
+        assert_eq!(lzma_index_file_size(idx), 2 * file_size + 11 + 1 + 4);
+        assert_eq!(lzma_index_uncompressed_size(idx), 2 * uncomp_size + 22);
+        assert_eq!(lzma_index_block_count(idx), 2 * block_count + 1);
+
+        assert_eq!(lzma_index_append(idx, ptr::null(), 77, 99), LZMA_OK);
+        assert_eq!(
+            lzma_index_file_size(idx),
+            2 * file_size + (11 + 1 + 4) + (77 + 3)
+        );
+        assert_eq!(lzma_index_uncompressed_size(idx), 2 * uncomp_size + 22 + 99);
+        assert_eq!(lzma_index_block_count(idx), 2 * block_count + 1 + 1);
+
         lzma_index_end(idx, ptr::null());
     }
 }
@@ -2048,5 +2118,90 @@ fn test_decode_empty_and_append() {
         // Append one Record to the decoded empty idx.
         assert_eq!(lzma_index_append(idx, ptr::null(), 55, 1), LZMA_OK);
         lzma_index_end(idx, ptr::null());
+    }
+}
+
+#[test]
+fn test_lzma_index_decoder_memusage() {
+    unsafe {
+        let (decode_test_index, decode_buffer) = generate_index_decode_buffer();
+        lzma_index_end(decode_test_index, ptr::null());
+        assert!(decode_buffer.len() > 20);
+
+        let mut strm = new_stream();
+        let mut idx: *mut lzma_index = ptr::null_mut();
+        assert_eq!(lzma_index_decoder(&mut strm, &mut idx, MEMLIMIT), LZMA_OK);
+
+        // Nothing decoded yet.
+        assert!(lzma_memusage(&strm) < 1000);
+
+        let mut memused = 0;
+        for input in decode_buffer.chunks(5) {
+            strm.next_in = input.as_ptr();
+            strm.avail_in = input.len();
+            let ret = lzma_code(&mut strm, LZMA_RUN);
+            assert_eq!(strm.avail_in, 0);
+            if ret == LZMA_STREAM_END {
+                break;
+            }
+            assert_eq!(ret, LZMA_OK);
+            if memused == 0 {
+                memused = lzma_memusage(&strm);
+                assert!(memused > 100);
+            } else {
+                assert_eq!(lzma_memusage(&strm), memused);
+            }
+        }
+        assert!(!idx.is_null());
+
+        lzma_index_end(idx, ptr::null());
+        lzma_end(&mut strm);
+    }
+}
+
+#[test]
+fn test_huge_number_of_records() {
+    // bad-0-index-1.xz
+    const FILE: [u8; 32] = [
+        0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00, 0x00, 0x01, 0x69, 0x22, 0xde, 0x36, 0x00, 0xff, 0xff,
+        0xff, 0xff, 0x1e, 0x11, 0x22, 0x90, 0x42, 0x99, 0x0d, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01,
+        0x59, 0x5a,
+    ];
+    const INDEX: usize = LZMA_STREAM_HEADER_SIZE as usize;
+    unsafe {
+        let mut idx: *mut lzma_index = ptr::null_mut();
+
+        // The public API of the multi-call decoder has no argument for the
+        // size of the Index, so the huge number looks valid to it.
+        let mut strm = new_stream();
+        assert_eq!(lzma_index_decoder(&mut strm, &mut idx, MEMLIMIT), LZMA_OK);
+        strm.next_in = FILE[INDEX..].as_ptr();
+        strm.avail_in = FILE.len() - INDEX;
+        assert_eq!(lzma_code(&mut strm, LZMA_RUN), LZMA_MEMLIMIT_ERROR);
+        assert!(lzma_memusage(&strm) > 100 << 30);
+        lzma_end(&mut strm);
+
+        // These know how much input there is at most.
+        let mut memlimit = MEMLIMIT;
+        let mut in_pos = INDEX;
+        assert_eq!(
+            lzma_index_buffer_decode(
+                &mut idx,
+                &mut memlimit,
+                ptr::null(),
+                FILE.as_ptr(),
+                &mut in_pos,
+                FILE.len()
+            ),
+            LZMA_DATA_ERROR
+        );
+        assert_eq!(
+            lzma_file_info_decoder(&mut strm, &mut idx, MEMLIMIT, FILE.len() as u64),
+            LZMA_OK
+        );
+        strm.next_in = FILE.as_ptr();
+        strm.avail_in = FILE.len();
+        assert_eq!(lzma_code(&mut strm, LZMA_RUN), LZMA_DATA_ERROR);
+        lzma_end(&mut strm);
     }
 }
