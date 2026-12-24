@@ -242,7 +242,7 @@ fn stream_decode_reads_memlimit_last() {
     let ret = unsafe {
         lzma_stream_buffer_decode(
             ptr::null_mut(),
-            LZMA_TELL_ANY_CHECK as u32,
+            LZMA_TELL_ANY_CHECK,
             NO_ALLOC,
             TEXT.as_ptr(),
             ip,
