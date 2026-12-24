@@ -820,7 +820,7 @@ pub unsafe fn lzma_index_iter_next(
     iter: &mut lzma_index_iter,
     mode: lzma_index_iter_mode,
 ) -> lzma_bool {
-    if mode > LZMA_INDEX_ITER_NONEMPTY_BLOCK {
+    if mode as c_uint > LZMA_INDEX_ITER_NONEMPTY_BLOCK as c_uint {
         return true as lzma_bool;
     }
     let i: *const lzma_index = iter.internal[ITER_INDEX as usize].p as *const lzma_index;

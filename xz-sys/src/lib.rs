@@ -46,7 +46,7 @@ pub type lzma_mode = c_enum;
 pub type lzma_match_finder = c_enum;
 pub type lzma_bool = c_uchar;
 pub type lzma_vli = u64;
-pub type lzma_delta_type = c_uint;
+pub type lzma_delta_type = c_enum;
 
 /****************************
  * Canonical struct re-exports
