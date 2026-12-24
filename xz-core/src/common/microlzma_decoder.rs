@@ -93,6 +93,7 @@ unsafe fn microlzma_decode(
             CoderChain::from_ptr(NonNull::from(&filters).cast()),
         );
         if ret != LZMA_OK {
+            lzma_next_end(::core::ptr::addr_of_mut!(coder.lzma), allocator);
             return ret;
         }
         let dummy_in: u8 = 0;

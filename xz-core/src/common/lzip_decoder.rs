@@ -185,6 +185,7 @@ unsafe fn lzip_decode(
                     CoderChain::from_ptr(NonNull::from(&filters).cast()),
                 );
                 if ret_ != LZMA_OK {
+                    lzma_next_end(::core::ptr::addr_of_mut!(coder.lzma_decoder), allocator);
                     return ret_;
                 }
                 coder.crc32 = 0;
