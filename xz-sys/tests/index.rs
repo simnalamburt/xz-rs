@@ -2205,3 +2205,54 @@ fn test_huge_number_of_records() {
         lzma_end(&mut strm);
     }
 }
+
+// lzma_file_info_decoder() reads a file from the last Stream to the first, so the
+// Streams are put before the existing ones. The result must not depend on that, and
+// the time must not grow with the square of their number.
+#[test]
+fn streams_can_be_put_together_from_either_end() {
+    unsafe fn stream(i: u64) -> *mut lzma_index {
+        let idx = lzma_index_init(ptr::null());
+        for block in 0..i % 4 {
+            let ret = lzma_index_append(idx, ptr::null(), 5 + i, block * i);
+            assert_eq!(ret, LZMA_OK);
+        }
+        assert_eq!(lzma_index_stream_padding(idx, i % 3 * 4), LZMA_OK);
+        idx
+    }
+
+    unsafe {
+        const STREAMS: u64 = if cfg!(miri) { 40 } else { 1000 };
+        let forwards = stream(0);
+        for i in 1..STREAMS {
+            assert_eq!(lzma_index_cat(forwards, stream(i), ptr::null()), LZMA_OK);
+        }
+        let mut backwards = stream(STREAMS - 1);
+        for i in (0..STREAMS - 1).rev() {
+            let first = stream(i);
+            assert_eq!(lzma_index_cat(first, backwards, ptr::null()), LZMA_OK);
+            backwards = first;
+        }
+        assert_eq!(lzma_index_stream_count(backwards), STREAMS);
+        assert!(index_is_equal(forwards, backwards));
+
+        let copy = lzma_index_dup(backwards, ptr::null());
+        assert!(index_is_equal(copy, forwards));
+
+        // Find every Block by its position.
+        let mut iter = new_iter(backwards);
+        let mut found = new_iter(copy);
+        while lzma_index_iter_next(&mut iter, LZMA_INDEX_ITER_NONEMPTY_BLOCK) == 0 {
+            let start = iter.block.uncompressed_file_offset;
+            for target in [start, start + iter.block.uncompressed_size - 1] {
+                assert_eq!(lzma_index_iter_locate(&mut found, target), 0);
+                assert_eq!(found.stream.number, iter.stream.number);
+                assert_eq!(found.block.number_in_file, iter.block.number_in_file);
+            }
+        }
+
+        lzma_index_end(copy, ptr::null());
+        lzma_index_end(backwards, ptr::null());
+        lzma_index_end(forwards, ptr::null());
+    }
+}

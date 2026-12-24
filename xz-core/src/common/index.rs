@@ -4,6 +4,12 @@ use core::ptr::NonNull;
 #[repr(C)]
 pub struct lzma_index_s {
     pub streams: index_tree,
+    /// The `uncompressed_base`, `compressed_base` and `block_number_base` of an
+    /// `index_stream` are relative to these. Streams are put before the existing
+    /// ones, and lowering the biases moves all of those at once.
+    pub uncompressed_bias: lzma_vli,
+    pub compressed_bias: lzma_vli,
+    pub block_number_bias: lzma_vli,
     pub uncompressed_size: lzma_vli,
     pub total_size: lzma_vli,
     pub record_count: lzma_vli,
@@ -49,6 +55,7 @@ pub struct index_group {
 #[repr(C)]
 pub struct index_stream {
     pub node: index_tree_node,
+    /// Counted from the end: the last Stream has 0. In the API the first one is 1.
     pub number: u32,
     pub block_number_base: lzma_vli,
     pub groups: index_tree,
@@ -68,10 +75,10 @@ pub const ITER_METHOD_NEXT: iter_method = 1;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct index_cat_info {
-    pub uncompressed_size: lzma_vli,
-    pub file_size: lzma_vli,
-    pub block_number_add: lzma_vli,
-    pub stream_number_add: u32,
+    pub uncompressed_adjust: lzma_vli,
+    pub compressed_adjust: lzma_vli,
+    pub block_number_adjust: lzma_vli,
+    pub stream_number_adjust: u32,
     pub streams: *mut index_tree,
 }
 pub type iter_mode = c_uint;
@@ -138,8 +145,16 @@ unsafe fn index_tree_end(
 unsafe fn index_group_node_free(node: *mut c_void, allocator: *const lzma_allocator) {
     index_group_free(node as *mut index_group, allocator);
 }
-unsafe fn index_tree_append(tree: *mut index_tree, mut node: *mut index_tree_node) {
-    (*node).parent = (*tree).rightmost;
+/// Adds a node after the last one, or before the first one if `prepend` is true. A
+/// tree is always filled from the same side: Streams are prepended and groups of
+/// Records are appended.
+#[inline(always)]
+unsafe fn index_tree_append(tree: *mut index_tree, mut node: *mut index_tree_node, prepend: bool) {
+    (*node).parent = if prepend {
+        (*tree).leftmost
+    } else {
+        (*tree).rightmost
+    };
     (*node).left = core::ptr::null_mut();
     (*node).right = core::ptr::null_mut();
     (*tree).count += 1;
@@ -149,8 +164,17 @@ unsafe fn index_tree_append(tree: *mut index_tree, mut node: *mut index_tree_nod
         (*tree).rightmost = node;
         return;
     }
-    (*(*tree).rightmost).right = node;
-    (*tree).rightmost = node;
+    if prepend {
+        debug_assert!((*(*tree).leftmost).uncompressed_base >= (*node).uncompressed_base);
+        debug_assert!((*(*tree).leftmost).compressed_base > (*node).compressed_base);
+        (*(*tree).leftmost).left = node;
+        (*tree).leftmost = node;
+    } else {
+        debug_assert!((*(*tree).rightmost).uncompressed_base <= (*node).uncompressed_base);
+        debug_assert!((*(*tree).rightmost).compressed_base < (*node).compressed_base);
+        (*(*tree).rightmost).right = node;
+        (*tree).rightmost = node;
+    }
     let mut up: u32 = (*tree).count ^ 1 << bsr32((*tree).count);
     if up != 0 {
         up = ctz32((*tree).count) + 2;
@@ -161,18 +185,29 @@ unsafe fn index_tree_append(tree: *mut index_tree, mut node: *mut index_tree_nod
                 break;
             }
         }
-        let pivot: *mut index_tree_node = (*node).right;
+        // Rotate with node as the root.
+        let pivot: *mut index_tree_node = if prepend { (*node).left } else { (*node).right };
         if (*node).parent.is_null() {
             (*tree).root = pivot;
+        } else if prepend {
+            (*(*node).parent).left = pivot;
         } else {
             (*(*node).parent).right = pivot;
         }
         (*pivot).parent = (*node).parent;
-        (*node).right = (*pivot).left;
-        if !(*node).right.is_null() {
-            (*(*node).right).parent = node;
+        if prepend {
+            (*node).left = (*pivot).right;
+            if !(*node).left.is_null() {
+                (*(*node).left).parent = node;
+            }
+            (*pivot).right = node;
+        } else {
+            (*node).right = (*pivot).left;
+            if !(*node).right.is_null() {
+                (*(*node).right).parent = node;
+            }
+            (*pivot).left = node;
         }
-        (*pivot).left = node;
         (*node).parent = pivot;
     }
 }
@@ -185,6 +220,19 @@ unsafe fn index_tree_next(mut node: *const index_tree_node) -> *mut c_void {
         return node as *mut c_void;
     }
     while !(*node).parent.is_null() && (*(*node).parent).right == node as *mut index_tree_node {
+        node = (*node).parent;
+    }
+    (*node).parent as *mut c_void
+}
+unsafe fn index_tree_prev(mut node: *const index_tree_node) -> *mut c_void {
+    if !(*node).left.is_null() {
+        node = (*node).left;
+        while !(*node).right.is_null() {
+            node = (*node).right;
+        }
+        return node as *mut c_void;
+    }
+    while !(*node).parent.is_null() && (*(*node).parent).left == node as *mut index_tree_node {
         node = (*node).parent;
     }
     (*node).parent as *mut c_void
@@ -240,6 +288,9 @@ unsafe fn index_init_plain(allocator: *const lzma_allocator) -> *mut lzma_index 
     let i: *mut lzma_index = crate::alloc::internal_alloc_object::<lzma_index>(allocator);
     if !i.is_null() {
         index_tree_init(::core::ptr::addr_of_mut!((*i).streams));
+        (*i).uncompressed_bias = LZMA_VLI_MAX;
+        (*i).compressed_bias = LZMA_VLI_MAX;
+        (*i).block_number_bias = LZMA_VLI_MAX;
         (*i).uncompressed_size = 0;
         (*i).total_size = 0;
         (*i).record_count = 0;
@@ -254,7 +305,13 @@ pub unsafe fn lzma_index_init(allocator: *const lzma_allocator) -> *mut lzma_ind
     if i.is_null() {
         return core::ptr::null_mut();
     }
-    let s: *mut index_stream = index_stream_init(0, 0, 1, 0, allocator);
+    let s: *mut index_stream = index_stream_init(
+        (*i).compressed_bias,
+        (*i).uncompressed_bias,
+        0,
+        (*i).block_number_bias,
+        allocator,
+    );
     if s.is_null() {
         crate::alloc::internal_free(i, allocator);
         return core::ptr::null_mut();
@@ -262,6 +319,7 @@ pub unsafe fn lzma_index_init(allocator: *const lzma_allocator) -> *mut lzma_ind
     index_tree_append(
         ::core::ptr::addr_of_mut!((*i).streams),
         ::core::ptr::addr_of_mut!((*s).node),
+        true,
     );
     i
 }
@@ -388,7 +446,7 @@ pub unsafe fn lzma_index_file_size(i: &lzma_index) -> lzma_vli {
     let s: *const index_stream = i.streams.rightmost as *const index_stream;
     let g: *const index_group = (*s).groups.rightmost as *const index_group;
     index_file_size(
-        (*s).node.compressed_base,
+        (*s).node.compressed_base - i.compressed_bias,
         if g.is_null() {
             0
         } else {
@@ -481,7 +539,7 @@ pub unsafe fn lzma_index_append(
         return LZMA_DATA_ERROR;
     }
     if index_file_size(
-        (*s).node.compressed_base,
+        (*s).node.compressed_base - i.compressed_bias,
         compressed_base.wrapping_add(unpadded_size),
         (*s).record_count.wrapping_add(1),
         (*s).index_list_size
@@ -516,6 +574,7 @@ pub unsafe fn lzma_index_append(
         index_tree_append(
             ::core::ptr::addr_of_mut!((*s).groups),
             ::core::ptr::addr_of_mut!((*g).node),
+            false,
         );
     }
     (*(::core::ptr::addr_of_mut!((*g).records) as *mut index_record).add((*g).last))
@@ -558,19 +617,30 @@ mod tests {
 unsafe fn index_cat_helper(info: *const index_cat_info, this: *mut index_stream) {
     let left: *mut index_stream = (*this).node.left as *mut index_stream;
     let right: *mut index_stream = (*this).node.right as *mut index_stream;
-    if !left.is_null() {
-        index_cat_helper(info, left);
-    }
-    (*this).node.uncompressed_base += (*info).uncompressed_size;
-    (*this).node.compressed_base += (*info).file_size;
-    (*this).number += (*info).stream_number_add;
-    (*this).block_number_base += (*info).block_number_add;
-    index_tree_append((*info).streams, ::core::ptr::addr_of_mut!((*this).node));
     if !right.is_null() {
         index_cat_helper(info, right);
     }
+    let node = ::core::ptr::addr_of_mut!((*this).node);
+    (*node).uncompressed_base = (*node)
+        .uncompressed_base
+        .wrapping_sub((*info).uncompressed_adjust);
+    (*node).compressed_base = (*node)
+        .compressed_base
+        .wrapping_sub((*info).compressed_adjust);
+    (*this).number += (*info).stream_number_adjust;
+    (*this).block_number_base = (*this)
+        .block_number_base
+        .wrapping_sub((*info).block_number_adjust);
+    index_tree_append((*info).streams, node, true);
+    if !left.is_null() {
+        index_cat_helper(info, left);
+    }
 }
 /// Takes ownership of `src` and frees it, unless it returns an error.
+///
+/// The Streams of `dest` are moved, so the time depends on their number. When many
+/// Streams are put together, this should be done from the last one to the first, as
+/// the file_info decoder does.
 pub unsafe fn lzma_index_cat(
     dest: &mut lzma_index,
     src: NonNull<lzma_index>,
@@ -625,23 +695,30 @@ pub unsafe fn lzma_index_cat(
         (*s).groups.rightmost = ::core::ptr::addr_of_mut!((*newg).node);
         index_group_free(g, allocator);
     }
-    dest.checks = lzma_index_checks(dest);
+    // `checks` lacks the Check type of the last Stream, which is no longer the last.
+    let src: &mut lzma_index = &mut *src_ptr;
+    src.checks |= lzma_index_checks(dest);
+    src.uncompressed_bias -= dest.uncompressed_size;
+    src.compressed_bias -= dest_file_size;
+    src.block_number_bias -= dest.record_count;
+    // The differences are taken modulo 2^64. The sums they are used in fit.
     let info: index_cat_info = index_cat_info {
-        uncompressed_size: dest.uncompressed_size,
-        file_size: dest_file_size,
-        block_number_add: dest.record_count,
-        stream_number_add: dest.streams.count,
-        streams: ::core::ptr::addr_of_mut!(dest.streams),
+        uncompressed_adjust: dest.uncompressed_bias.wrapping_sub(src.uncompressed_bias),
+        compressed_adjust: dest.compressed_bias.wrapping_sub(src.compressed_bias),
+        block_number_adjust: dest.block_number_bias.wrapping_sub(src.block_number_bias),
+        stream_number_adjust: src.streams.count,
+        streams: ::core::ptr::addr_of_mut!(src.streams),
     };
     index_cat_helper(
         ::core::ptr::addr_of!(info),
-        src.streams.root as *mut index_stream,
+        dest.streams.root as *mut index_stream,
     );
-    dest.uncompressed_size += src.uncompressed_size;
-    dest.total_size += src.total_size;
-    dest.record_count += src.record_count;
-    dest.index_list_size += src.index_list_size;
-    dest.checks |= src.checks;
+    src.uncompressed_size += dest.uncompressed_size;
+    src.total_size += dest.total_size;
+    src.record_count += dest.record_count;
+    src.index_list_size += dest.index_list_size;
+    // All Streams are in src now, but the caller keeps dest.
+    *dest = *src;
     crate::alloc::internal_free(src_ptr, allocator);
     LZMA_OK
 }
@@ -696,6 +773,7 @@ unsafe fn index_dup_stream(
     index_tree_append(
         ::core::ptr::addr_of_mut!((*dest).groups),
         ::core::ptr::addr_of_mut!((*destg).node),
+        false,
     );
     dest
 }
@@ -707,12 +785,15 @@ pub unsafe fn lzma_index_dup(
     if dest.is_null() {
         return core::ptr::null_mut();
     }
+    (*dest).uncompressed_bias = src.uncompressed_bias;
+    (*dest).compressed_bias = src.compressed_bias;
+    (*dest).block_number_bias = src.block_number_bias;
     (*dest).uncompressed_size = src.uncompressed_size;
     (*dest).total_size = src.total_size;
     (*dest).record_count = src.record_count;
     (*dest).index_list_size = src.index_list_size;
     (*dest).checks = src.checks;
-    let mut srcstream: *const index_stream = src.streams.leftmost as *const index_stream;
+    let mut srcstream: *const index_stream = src.streams.rightmost as *const index_stream;
     loop {
         let deststream: *mut index_stream = index_dup_stream(srcstream, allocator);
         if deststream.is_null() {
@@ -722,9 +803,10 @@ pub unsafe fn lzma_index_dup(
         index_tree_append(
             ::core::ptr::addr_of_mut!((*dest).streams),
             ::core::ptr::addr_of_mut!((*deststream).node),
+            true,
         );
         srcstream =
-            index_tree_next(::core::ptr::addr_of!((*srcstream).node)) as *const index_stream;
+            index_tree_prev(::core::ptr::addr_of!((*srcstream).node)) as *const index_stream;
         if srcstream.is_null() {
             break;
         }
@@ -753,10 +835,10 @@ unsafe fn iter_set_info(iter: &mut lzma_index_iter) {
         iter.internal[ITER_METHOD as usize].s = ITER_METHOD_LEFTMOST as size_t;
         iter.internal[ITER_GROUP as usize].p = core::ptr::null();
     }
-    iter.stream.number = (*stream).number as lzma_vli;
+    iter.stream.number = ((*i).streams.count - (*stream).number) as lzma_vli;
     iter.stream.block_count = (*stream).record_count;
-    iter.stream.compressed_offset = (*stream).node.compressed_base;
-    iter.stream.uncompressed_offset = (*stream).node.uncompressed_base;
+    iter.stream.compressed_offset = (*stream).node.compressed_base - (*i).compressed_bias;
+    iter.stream.uncompressed_offset = (*stream).node.uncompressed_base - (*i).uncompressed_bias;
     iter.stream.flags = if (*stream).stream_flags.version == UINT32_MAX {
         core::ptr::null()
     } else {
@@ -780,7 +862,8 @@ unsafe fn iter_set_info(iter: &mut lzma_index_iter) {
     }
     if !group.is_null() {
         iter.block.number_in_stream = (*group).number_base + record as lzma_vli;
-        iter.block.number_in_file = iter.block.number_in_stream + (*stream).block_number_base;
+        iter.block.number_in_file =
+            iter.block.number_in_stream + ((*stream).block_number_base - (*i).block_number_bias);
         iter.block.compressed_stream_offset = if record == 0 {
             (*group).node.compressed_base
         } else {
@@ -927,6 +1010,8 @@ pub unsafe fn lzma_index_iter_locate(
     if (*i).uncompressed_size <= target {
         return true as lzma_bool;
     }
+    // This can be more than LZMA_VLI_MAX but fits in 64 bits.
+    target += (*i).uncompressed_bias;
     let stream: *const index_stream =
         index_tree_locate(::core::ptr::addr_of!((*i).streams), target) as *const index_stream;
     target -= (*stream).node.uncompressed_base;
