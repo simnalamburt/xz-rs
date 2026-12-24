@@ -237,15 +237,15 @@ pub unsafe fn lzma_validate_chain(filters: FilterChain<'_>, count: &mut size_t) 
             }
             j += 1;
         }
-        if !non_last_ok {
-            return LZMA_OPTIONS_ERROR;
-        }
         non_last_ok = FEATURES[j as usize].non_last_ok;
         last_ok = FEATURES[j as usize].last_ok;
         changes_size_count += FEATURES[j as usize].changes_size as size_t;
         i += 1;
         if (*filters.add(i)).id == LZMA_VLI_UNKNOWN {
             break;
+        }
+        if !non_last_ok {
+            return LZMA_OPTIONS_ERROR;
         }
     }
     if i > LZMA_FILTERS_MAX as size_t || !last_ok || changes_size_count > 3 {
