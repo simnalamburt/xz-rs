@@ -1,5 +1,6 @@
 use crate::common::filter_flags_decoder::lzma_filter_flags_decode;
 use crate::types::*;
+use core::ptr::NonNull;
 
 /// Decode the Block Header from the first `block.header_size` bytes of
 /// `input`. `input[0]` must agree with `block.header_size`, which the caller
@@ -81,13 +82,13 @@ pub unsafe fn lzma_block_header_decode(
         let ret: lzma_ret =
             lzma_filter_flags_decode(c_mut(block.filters.add(i_0)), allocator, input, &mut in_pos);
         if ret != LZMA_OK {
-            lzma_filters_free(block.filters, allocator);
+            lzma_filters_free(NonNull::new_unchecked(block.filters), allocator);
             return ret;
         }
         i_0 += 1;
     }
     if input[in_pos..].iter().any(|&b| b != 0) {
-        lzma_filters_free(block.filters, allocator);
+        lzma_filters_free(NonNull::new_unchecked(block.filters), allocator);
         return LZMA_OPTIONS_ERROR;
     }
     LZMA_OK

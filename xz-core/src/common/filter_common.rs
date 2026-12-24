@@ -1,4 +1,6 @@
+use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct filter_features {
@@ -133,13 +135,11 @@ pub(crate) unsafe fn lzma_filter_options_free(
 }
 
 pub unsafe fn lzma_filters_copy(
-    src: *const lzma_filter,
-    real_dest: *mut lzma_filter,
+    src: FilterChain<'_>,
+    real_dest: NonNull<lzma_filter>,
     allocator: *const lzma_allocator,
 ) -> lzma_ret {
-    if src.is_null() || real_dest.is_null() {
-        return LZMA_PROG_ERROR;
-    }
+    let src = src.as_ptr();
     let mut dest: [lzma_filter; 5] = [lzma_filter {
         id: 0,
         options: core::ptr::null_mut(),
@@ -198,15 +198,16 @@ pub unsafe fn lzma_filters_copy(
     dest[i as usize].options = core::ptr::null_mut();
     core::ptr::copy_nonoverlapping(
         ::core::ptr::addr_of_mut!(dest) as *const u8,
-        real_dest as *mut u8,
+        real_dest.as_ptr() as *mut u8,
         (i + 1) * core::mem::size_of::<lzma_filter>(),
     );
     LZMA_OK
 }
-pub unsafe fn lzma_filters_free(filters: *mut lzma_filter, allocator: *const lzma_allocator) {
-    if filters.is_null() {
-        return;
-    }
+/// # Safety
+/// `filters` must hold a chain that `LZMA_VLI_UNKNOWN` ends, and every `options` own
+/// an allocation from `allocator`.
+pub unsafe fn lzma_filters_free(filters: NonNull<lzma_filter>, allocator: *const lzma_allocator) {
+    let filters = filters.as_ptr();
     let mut i: size_t = 0;
     while (*filters.add(i)).id != LZMA_VLI_UNKNOWN {
         if i == LZMA_FILTERS_MAX as size_t {
@@ -218,8 +219,9 @@ pub unsafe fn lzma_filters_free(filters: *mut lzma_filter, allocator: *const lzm
         i += 1;
     }
 }
-pub unsafe fn lzma_validate_chain(filters: *const lzma_filter, count: *mut size_t) -> lzma_ret {
-    if filters.is_null() || (*filters).id == LZMA_VLI_UNKNOWN {
+pub unsafe fn lzma_validate_chain(filters: FilterChain<'_>, count: &mut size_t) -> lzma_ret {
+    let filters = filters.as_ptr();
+    if (*filters).id == LZMA_VLI_UNKNOWN {
         return LZMA_PROG_ERROR;
     }
     let mut changes_size_count: size_t = 0;
@@ -255,15 +257,16 @@ pub unsafe fn lzma_validate_chain(filters: *const lzma_filter, count: *mut size_
 pub unsafe fn lzma_raw_coder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    options: *const lzma_filter,
+    options: FilterChain<'_>,
     coder_find: unsafe fn(lzma_vli) -> *const lzma_filter_coder,
     is_encoder: bool,
 ) -> lzma_ret {
     let mut count: size_t = 0;
-    let ret: lzma_ret = lzma_validate_chain(options, ::core::ptr::addr_of_mut!(count));
+    let ret: lzma_ret = lzma_validate_chain(options, &mut count);
     if ret != LZMA_OK {
         return ret;
     }
+    let options = options.as_ptr();
     let mut filters: [lzma_filter_info; 5] = [lzma_filter_info_s {
         id: 0,
         init: None,
@@ -302,7 +305,7 @@ pub unsafe fn lzma_raw_coder_init(
     let ret: lzma_ret = lzma_next_filter_init(
         next,
         allocator,
-        ::core::ptr::addr_of_mut!(filters) as *mut lzma_filter_info,
+        CoderChain::from_ptr(NonNull::from(&filters).cast()),
     );
     if ret != LZMA_OK {
         lzma_next_end(next, allocator);
@@ -311,12 +314,13 @@ pub unsafe fn lzma_raw_coder_init(
 }
 pub unsafe fn lzma_raw_coder_memusage(
     coder_find: unsafe fn(lzma_vli) -> *const lzma_filter_coder,
-    filters: *const lzma_filter,
+    filters: FilterChain<'_>,
 ) -> u64 {
     let mut tmp: size_t = 0;
-    if lzma_validate_chain(filters, ::core::ptr::addr_of_mut!(tmp)) != LZMA_OK {
+    if lzma_validate_chain(filters, &mut tmp) != LZMA_OK {
         return UINT64_MAX;
     }
+    let filters = filters.as_ptr();
     let mut total: u64 = 0;
     let mut i: size_t = 0;
     loop {

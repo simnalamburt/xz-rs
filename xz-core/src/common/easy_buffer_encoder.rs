@@ -1,4 +1,5 @@
 use crate::buffer::OutBuf;
+use crate::common::filter_chain::FilterChain;
 use crate::common::stream_buffer_encoder::stream_buffer_encode;
 use crate::types::*;
 use core::mem::MaybeUninit;
@@ -41,7 +42,7 @@ pub(crate) unsafe fn easy_buffer_encode(
         return LZMA_OPTIONS_ERROR;
     }
     stream_buffer_encode(
-        ::core::ptr::addr_of_mut!(opt_easy.filters) as *mut lzma_filter,
+        FilterChain::from_ptr(NonNull::from(&opt_easy.filters).cast()),
         check,
         allocator,
         input,

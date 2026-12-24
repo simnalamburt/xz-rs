@@ -1,3 +1,4 @@
+use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::delta::delta_decoder::{lzma_delta_decoder_init, lzma_delta_props_decode};
 use crate::lzma::lzma_decoder::{lzma_lzma_decoder_memusage, lzma_lzma_props_decode};
 use crate::lzma::lzma2_decoder::{
@@ -30,7 +31,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: Some(lzma_lzma_decoder_memusage as unsafe fn(*const c_void) -> u64),
@@ -51,7 +52,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: Some(lzma_lzma_decoder_memusage as unsafe fn(*const c_void) -> u64),
@@ -72,7 +73,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: Some(lzma_lzma2_decoder_memusage as unsafe fn(*const c_void) -> u64),
@@ -93,7 +94,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: None,
@@ -114,7 +115,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: None,
@@ -135,7 +136,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: None,
@@ -156,7 +157,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: None,
@@ -177,7 +178,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: None,
@@ -198,7 +199,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: None,
@@ -219,7 +220,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: None,
@@ -240,7 +241,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: None,
@@ -261,7 +262,7 @@ static decoders: [lzma_filter_decoder; 12] = [
                 as unsafe fn(
                     *mut lzma_next_coder,
                     *const lzma_allocator,
-                    *const lzma_filter_info,
+                    CoderChain<'_>,
                 ) -> lzma_ret,
         ),
         memusage: Some(lzma_delta_coder_memusage as unsafe fn(*const c_void) -> u64),
@@ -297,7 +298,7 @@ pub fn lzma_filter_decoder_is_supported(id: lzma_vli) -> lzma_bool {
 pub unsafe fn lzma_raw_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    options: *const lzma_filter,
+    options: FilterChain<'_>,
 ) -> lzma_ret {
     lzma_raw_coder_init(
         next,
@@ -307,7 +308,7 @@ pub unsafe fn lzma_raw_decoder_init(
         false,
     )
 }
-pub unsafe fn lzma_raw_decoder(strm: &mut lzma_stream, options: *const lzma_filter) -> lzma_ret {
+pub unsafe fn lzma_raw_decoder(strm: &mut lzma_stream, options: FilterChain<'_>) -> lzma_ret {
     let ret_: lzma_ret = lzma_strm_init(strm);
     if ret_ != LZMA_OK {
         return ret_;
@@ -325,7 +326,7 @@ pub unsafe fn lzma_raw_decoder(strm: &mut lzma_stream, options: *const lzma_filt
     (*(*strm).internal).supported_actions[LZMA_FINISH as usize] = true;
     LZMA_OK
 }
-pub unsafe fn lzma_raw_decoder_memusage(filters: *const lzma_filter) -> u64 {
+pub unsafe fn lzma_raw_decoder_memusage(filters: FilterChain<'_>) -> u64 {
     lzma_raw_coder_memusage(
         coder_find as unsafe fn(lzma_vli) -> *const lzma_filter_coder,
         filters,

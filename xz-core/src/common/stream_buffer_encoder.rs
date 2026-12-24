@@ -1,5 +1,6 @@
 use crate::buffer::OutBuf;
 use crate::common::block_buffer_encoder::{lzma_block_buffer_bound, lzma_block_buffer_encode};
+use crate::common::filter_chain::FilterChain;
 use crate::common::index_encoder::index_encode_all;
 use crate::types::*;
 use core::ptr::NonNull;
@@ -17,10 +18,10 @@ pub fn lzma_stream_buffer_bound(uncompressed_size: size_t) -> size_t {
     block_bound + HEADERS_BOUND as size_t
 }
 /// # Safety
-/// `filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends.
+/// `allocator` must be NULL or valid.
 #[inline(always)]
 pub unsafe fn lzma_stream_buffer_encode(
-    filters: *mut lzma_filter,
+    filters: FilterChain<'_>,
     check: lzma_check,
     allocator: *const lzma_allocator,
     input: &[u8],
@@ -40,7 +41,7 @@ pub unsafe fn lzma_stream_buffer_encode(
 /// [`lzma_stream_buffer_encode`] with the buffers taken apart, in C's order of
 /// arguments, so that the wrapper in xz-sys leaves them where they are.
 pub(crate) unsafe fn stream_buffer_encode(
-    filters: *mut lzma_filter,
+    filters: FilterChain<'_>,
     check: lzma_check,
     allocator: *const lzma_allocator,
     input: &[u8],
@@ -48,8 +49,7 @@ pub(crate) unsafe fn stream_buffer_encode(
     out_pos_ptr: &mut size_t,
     mut out_size: size_t,
 ) -> lzma_ret {
-    if filters.is_null() || check as c_uint > LZMA_CHECK_ID_MAX as c_uint || *out_pos_ptr > out_size
-    {
+    if check as c_uint > LZMA_CHECK_ID_MAX as c_uint || *out_pos_ptr > out_size {
         return LZMA_PROG_ERROR;
     }
     if lzma_check_is_supported(check) == 0 {
@@ -92,7 +92,7 @@ pub(crate) unsafe fn stream_buffer_encode(
         check: check,
         compressed_size: 0,
         uncompressed_size: 0,
-        filters: filters,
+        filters: filters.as_ptr().cast_mut(),
         raw_check: [0; 64],
         reserved_ptr1: core::ptr::null_mut(),
         reserved_ptr2: core::ptr::null_mut(),

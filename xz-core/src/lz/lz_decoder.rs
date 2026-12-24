@@ -1,3 +1,4 @@
+use crate::common::filter_chain::CoderChain;
 use crate::lzma::lzma_decoder::lzma_lzma1_decoder;
 use crate::lzma::lzma2_decoder::lzma_lzma2_coder;
 use crate::types::*;
@@ -258,7 +259,7 @@ unsafe fn lz_decoder_end(coder: &mut lzma_coder, allocator: *const lzma_allocato
 pub unsafe fn lzma_lz_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
-    filters: *const lzma_filter_info,
+    filters: CoderChain<'_>,
     lz_init: unsafe fn(
         *mut lzma_lz_decoder,
         *const lzma_allocator,
@@ -287,8 +288,8 @@ pub unsafe fn lzma_lz_decoder_init(
     let ret: lzma_ret = lz_init(
         ::core::ptr::addr_of_mut!((*coder).lz),
         allocator,
-        (*filters).id,
-        (*filters).options,
+        filters.first().id,
+        filters.first().options,
         ::core::ptr::addr_of_mut!(lz_options),
     );
     if ret != LZMA_OK {
@@ -350,7 +351,7 @@ pub unsafe fn lzma_lz_decoder_init(
     lzma_next_filter_init(
         ::core::ptr::addr_of_mut!((*coder).next),
         allocator,
-        filters.offset(1),
+        filters.rest(),
     )
 }
 impl NextCoder for lzma_coder {

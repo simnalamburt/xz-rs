@@ -1,10 +1,11 @@
 use crate::buffer::{InBuf, OutBuf};
+use crate::common::filter_chain::FilterChain;
 use crate::types::*;
 /// # Safety
-/// `filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends.
+/// `allocator` must be NULL or valid.
 #[inline(always)]
 pub unsafe fn lzma_raw_buffer_decode(
-    filters: *const lzma_filter,
+    filters: FilterChain<'_>,
     allocator: *const lzma_allocator,
     input: InBuf<'_>,
     in_pos: &mut size_t,
@@ -25,7 +26,7 @@ pub unsafe fn lzma_raw_buffer_decode(
 /// [`lzma_raw_buffer_decode`] with the buffers taken apart, in C's order of
 /// arguments, so that the wrapper in xz-sys leaves them where they are.
 pub(crate) unsafe fn raw_buffer_decode(
-    filters: *const lzma_filter,
+    filters: FilterChain<'_>,
     allocator: *const lzma_allocator,
     input: *const u8,
     in_pos: *mut size_t,

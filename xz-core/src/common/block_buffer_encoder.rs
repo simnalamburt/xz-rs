@@ -1,4 +1,5 @@
 use crate::buffer::OutBuf;
+use crate::common::filter_chain::FilterChain;
 use crate::types::*;
 use core::ptr::NonNull;
 pub const HEADERS_BOUND: u32 =
@@ -148,7 +149,7 @@ unsafe fn block_encode_normal(
     let mut ret: lzma_ret = lzma_raw_encoder_init(
         ::core::ptr::addr_of_mut!(raw_encoder),
         allocator,
-        block.filters,
+        FilterChain::from_ptr(NonNull::new_unchecked(block.filters)),
     );
     if ret == LZMA_OK {
         let mut in_pos: size_t = 0;

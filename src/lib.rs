@@ -65,6 +65,10 @@ compile_error!("Enable `xz-core`, `xz-sys`, or `liblzma-sys`");
 #[cfg(feature = "xz-core")]
 pub(crate) mod sys {
     pub(crate) use xz_core::check::check::lzma_check_is_supported;
+    #[cfg(feature = "parallel")]
+    pub(crate) use xz_core::common::stream_mt::{
+        lzma_stream_decoder_mt, lzma_stream_encoder_mt, lzma_stream_encoder_mt_memusage,
+    };
     pub(crate) use xz_core::common::{
         alone_decoder::lzma_alone_decoder,
         alone_encoder::lzma_alone_encoder,
@@ -72,29 +76,55 @@ pub(crate) mod sys {
         common::{lzma_code, lzma_end, lzma_memlimit_get, lzma_memlimit_set},
         easy_encoder::lzma_easy_encoder,
         filter_decoder::lzma_properties_decode,
-        filter_decoder::lzma_raw_decoder,
-        filter_encoder::lzma_raw_encoder,
         index::lzma_index_end,
         index::lzma_index_uncompressed_size,
         index_decoder::lzma_index_buffer_decode,
         lzip_decoder::lzma_lzip_decoder,
         stream_decoder::lzma_stream_decoder,
-        stream_encoder::lzma_stream_encoder,
         stream_flags_decoder::lzma_stream_footer_decode,
         string_conversion::LZMA_PRESET_DEFAULT,
-    };
-    #[cfg(feature = "parallel")]
-    pub(crate) use xz_core::common::{
-        filter_encoder::lzma_mt_block_size,
-        stream_mt::{
-            lzma_stream_decoder_mt, lzma_stream_encoder_mt, lzma_stream_encoder_mt_memusage,
-        },
     };
     pub(crate) use xz_core::lz::lz_encoder::lzma_mf_is_supported;
     pub(crate) use xz_core::lzma::lzma_encoder_presets::{
         lzma_lzma_preset, LZMA_PRESET_LEVEL_MASK,
     };
     pub(crate) use xz_core::types::*;
+
+    use std::ptr::NonNull;
+    use xz_core::common::filter_chain::FilterChain;
+
+    /// The crate calls these with the array that `Filters` keeps, whose last entry
+    /// ends the chain. This backend takes a chain, so the adapters make one.
+    unsafe fn chain<'a>(filters: *const lzma_filter) -> FilterChain<'a> {
+        unsafe { FilterChain::from_ptr(NonNull::new_unchecked(filters.cast_mut())) }
+    }
+
+    pub(crate) unsafe fn lzma_stream_encoder(
+        strm: &mut lzma_stream,
+        filters: *const lzma_filter,
+        check: lzma_check,
+    ) -> lzma_ret {
+        unsafe { xz_core::common::stream_encoder::lzma_stream_encoder(strm, chain(filters), check) }
+    }
+
+    pub(crate) unsafe fn lzma_raw_encoder(
+        strm: &mut lzma_stream,
+        filters: *const lzma_filter,
+    ) -> lzma_ret {
+        unsafe { xz_core::common::filter_encoder::lzma_raw_encoder(strm, chain(filters)) }
+    }
+
+    pub(crate) unsafe fn lzma_raw_decoder(
+        strm: &mut lzma_stream,
+        filters: *const lzma_filter,
+    ) -> lzma_ret {
+        unsafe { xz_core::common::filter_decoder::lzma_raw_decoder(strm, chain(filters)) }
+    }
+
+    #[cfg(feature = "parallel")]
+    pub(crate) unsafe fn lzma_mt_block_size(filters: *const lzma_filter) -> u64 {
+        unsafe { xz_core::common::filter_encoder::lzma_mt_block_size(chain(filters)) }
+    }
 }
 
 #[cfg(feature = "xz-sys")]

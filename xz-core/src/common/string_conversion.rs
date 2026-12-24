@@ -1,5 +1,7 @@
+use crate::common::filter_chain::FilterChain;
 use crate::common::filter_common::{lzma_filter_options_free, lzma_validate_chain};
 use crate::types::*;
+use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct filter_codec_def {
@@ -898,8 +900,10 @@ unsafe fn str_to_filters(
         if flags & LZMA_STR_NO_VALIDATION as u32 == 0 {
             let mut dummy: size_t = 0;
             let ret: lzma_ret = lzma_validate_chain(
-                ::core::ptr::addr_of_mut!(temp_filters) as *mut lzma_filter,
-                ::core::ptr::addr_of_mut!(dummy),
+                FilterChain::from_ptr(NonNull::new_unchecked(
+                    ::core::ptr::addr_of_mut!(temp_filters).cast(),
+                )),
+                &mut dummy,
             );
             if ret != LZMA_OK {
                 errmsg = b"Invalid filter chain ('lzma2' missing at the end?)\0" as *const u8
@@ -1283,7 +1287,7 @@ mod tests {
             assert_eq!((*opts).nice_len, 100);
             assert_eq!((*opts).mf, LZMA_MF_HC4);
             assert_eq!((*opts).depth, 7);
-            lzma_filters_free(filters.as_mut_ptr(), core::ptr::null());
+            lzma_filters_free(NonNull::from(&mut filters).cast(), core::ptr::null());
         }
     }
 }

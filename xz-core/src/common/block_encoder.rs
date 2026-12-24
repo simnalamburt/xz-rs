@@ -1,3 +1,4 @@
+use crate::common::filter_chain::FilterChain;
 use crate::types::*;
 use core::ptr::NonNull;
 #[derive(Copy, Clone)]
@@ -103,8 +104,8 @@ unsafe fn block_encoder_end(coder: &mut lzma_block_coder, allocator: *const lzma
 unsafe fn block_encoder_update(
     coder: &mut lzma_block_coder,
     allocator: *const lzma_allocator,
-    _filters: *const lzma_filter,
-    reversed_filters: *const lzma_filter,
+    _filters: FilterChain<'_>,
+    reversed_filters: FilterChain<'_>,
 ) -> lzma_ret {
     if coder.sequence != SEQ_CODE {
         return LZMA_PROG_ERROR;
@@ -175,11 +176,10 @@ pub(crate) unsafe fn lzma_block_encoder_init(
     (*coder).uncompressed_size = 0;
     (*coder).pos = 0;
     lzma_check_init(::core::ptr::addr_of_mut!((*coder).check), block.check);
-    lzma_raw_encoder_init(
-        ::core::ptr::addr_of_mut!((*coder).next),
-        allocator,
-        block.filters,
-    )
+    let Some(filters) = FilterChain::from_nullable(block.filters) else {
+        return LZMA_PROG_ERROR;
+    };
+    lzma_raw_encoder_init(::core::ptr::addr_of_mut!((*coder).next), allocator, filters)
 }
 impl NextCoder for lzma_block_coder {
     unsafe fn code(
@@ -206,8 +206,8 @@ impl NextCoder for lzma_block_coder {
     unsafe fn update(
         &mut self,
         allocator: *const lzma_allocator,
-        filters: *const lzma_filter,
-        reversed_filters: *const lzma_filter,
+        filters: FilterChain<'_>,
+        reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {
         block_encoder_update(self, allocator, filters, reversed_filters)
     }
