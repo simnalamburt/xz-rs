@@ -4,7 +4,7 @@ use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::types::*;
 pub const LZMA_VERSION_MAJOR: u32 = 5;
 pub const LZMA_VERSION_MINOR: u32 = 8;
-pub const LZMA_VERSION_PATCH: u32 = 3;
+pub const LZMA_VERSION_PATCH: u32 = 5;
 pub const LZMA_VERSION_STABILITY: u32 = LZMA_VERSION_STABILITY_STABLE;
 pub const LZMA_VERSION_STABILITY_STABLE: u32 = 2;
 pub const LZMA_VERSION: c_uint = LZMA_VERSION_MAJOR * 10000000
@@ -16,7 +16,7 @@ pub fn lzma_version_number() -> u32 {
     LZMA_VERSION as u32
 }
 pub fn lzma_version_string() -> *const c_char {
-    crate::c_str!("5.8.3")
+    crate::c_str!("5.8.5")
 }
 #[inline]
 pub fn lzma_stream_allocator(strm: &lzma_stream) -> *const lzma_allocator {
