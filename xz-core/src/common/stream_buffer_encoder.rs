@@ -1,5 +1,5 @@
 use crate::common::block_buffer_encoder::{lzma_block_buffer_bound, lzma_block_buffer_encode};
-use crate::common::index_encoder::lzma_index_buffer_encode;
+use crate::common::index_encoder::index_encode_all;
 use crate::types::*;
 use core::ptr::NonNull;
 pub const INDEX_BOUND: u32 = 1 + 1 + 2 * LZMA_VLI_BYTES_MAX + 4 + 3 & !(3);
@@ -15,22 +15,19 @@ pub fn lzma_stream_buffer_bound(uncompressed_size: size_t) -> size_t {
     }
     block_bound + HEADERS_BOUND as size_t
 }
+/// # Safety
+/// `filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends, and `out`
+/// writable from `*out_pos` up to `out_size`.
 pub unsafe fn lzma_stream_buffer_encode(
     filters: *mut lzma_filter,
     check: lzma_check,
     allocator: *const lzma_allocator,
-    input: *const u8,
-    in_size: size_t,
-    out: *mut u8,
-    out_pos_ptr: *mut size_t,
+    input: &[u8],
+    out: NonNull<u8>,
+    out_pos_ptr: &mut size_t,
     mut out_size: size_t,
 ) -> lzma_ret {
-    if filters.is_null()
-        || check as c_uint > LZMA_CHECK_ID_MAX as c_uint
-        || input.is_null() && in_size != 0
-        || out.is_null()
-        || out_pos_ptr.is_null()
-        || *out_pos_ptr > out_size
+    if filters.is_null() || check as c_uint > LZMA_CHECK_ID_MAX as c_uint || *out_pos_ptr > out_size
     {
         return LZMA_PROG_ERROR;
     }
@@ -64,7 +61,7 @@ pub unsafe fn lzma_stream_buffer_encode(
     // SAFETY: the guard above rejected an output buffer with fewer than
     // 2 * LZMA_STREAM_HEADER_SIZE bytes left, so the header fits. That the
     // caller's pointer really covers out_size is the C contract.
-    if lzma_stream_header_encode(&stream_flags, &mut *out.add(out_pos).cast()) != LZMA_OK {
+    if lzma_stream_header_encode(&stream_flags, out.add(out_pos).cast().as_mut()) != LZMA_OK {
         return LZMA_PROG_ERROR;
     }
     out_pos += LZMA_STREAM_HEADER_SIZE as size_t;
@@ -100,16 +97,9 @@ pub unsafe fn lzma_stream_buffer_encode(
         reserved_bool7: 0,
         reserved_bool8: 0,
     };
-    if in_size > 0 {
-        let ret: lzma_ret = lzma_block_buffer_encode(
-            &mut block,
-            allocator,
-            input,
-            in_size,
-            out,
-            ::core::ptr::addr_of_mut!(out_pos),
-            out_size,
-        );
+    if !input.is_empty() {
+        let ret: lzma_ret =
+            lzma_block_buffer_encode(&mut block, allocator, input, out, &mut out_pos, out_size);
         if ret != LZMA_OK {
             return ret;
         }
@@ -119,7 +109,7 @@ pub unsafe fn lzma_stream_buffer_encode(
         return LZMA_MEM_ERROR;
     }
     let mut ret: lzma_ret = LZMA_OK;
-    if in_size > 0 {
+    if !input.is_empty() {
         ret = lzma_index_append(
             &mut *i,
             allocator,
@@ -128,8 +118,21 @@ pub unsafe fn lzma_stream_buffer_encode(
         );
     }
     if ret == LZMA_OK {
-        ret = lzma_index_buffer_encode(&*i, out, ::core::ptr::addr_of_mut!(out_pos), out_size);
+        // The encoder makes a slice of the output it is given. The input may lie in
+        // the other parts of the buffer, so it gets only what the Index takes.
         stream_flags.backward_size = lzma_index_size(c_ref(i));
+        if ((out_size - out_pos) as lzma_vli) < stream_flags.backward_size {
+            ret = LZMA_BUF_ERROR;
+        } else {
+            let mut index_pos: size_t = 0;
+            ret = index_encode_all(
+                &*i,
+                out.add(out_pos).as_ptr(),
+                &mut index_pos,
+                stream_flags.backward_size as size_t,
+            );
+            out_pos += index_pos;
+        }
     }
     lzma_index_end(NonNull::new_unchecked(i), allocator);
     if ret != LZMA_OK {
@@ -137,7 +140,7 @@ pub unsafe fn lzma_stream_buffer_encode(
     }
     // SAFETY: out_size had LZMA_STREAM_HEADER_SIZE subtracted before the
     // Block was written, so the footer fits in what the guard reserved.
-    if lzma_stream_footer_encode(&stream_flags, &mut *out.add(out_pos).cast()) != LZMA_OK {
+    if lzma_stream_footer_encode(&stream_flags, out.add(out_pos).cast().as_mut()) != LZMA_OK {
         return LZMA_PROG_ERROR;
     }
     out_pos += LZMA_STREAM_HEADER_SIZE as size_t;

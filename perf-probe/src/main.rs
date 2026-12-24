@@ -27,7 +27,7 @@ use liblzma_sys::{
 use xz_core::alloc::{c_allocator, rust_allocator};
 #[cfg(feature = "xz-core")]
 use xz_core::common::{
-    easy_buffer_encoder::lzma_easy_buffer_encode, stream_buffer_decoder::lzma_stream_buffer_decode,
+    stream_buffer_decoder::lzma_stream_buffer_decode,
     stream_buffer_encoder::lzma_stream_buffer_bound,
 };
 #[cfg(feature = "xz-core")]
@@ -632,8 +632,35 @@ unsafe fn lzma_crc64(buf: *const u8, size: usize, crc: u64) -> u64 {
     xz_core::check::crc64_fast::crc64(unsafe { core::slice::from_raw_parts(buf, size) }, crc)
 }
 
-/// xz-core takes the slot for the Index by reference; the other two backends take a
-/// pointer. This keeps one shape for the shared code below.
+/// xz-core takes the input as a slice, and the output as a non-null pointer; the
+/// other two backends take nullable pointers. This keeps one shape for the shared
+/// code below.
+#[cfg(feature = "xz-core")]
+unsafe fn lzma_easy_buffer_encode(
+    preset: u32,
+    check: xz_core::types::lzma_check,
+    allocator: *const xz_core::types::lzma_allocator,
+    input: *const u8,
+    in_size: usize,
+    out: *mut u8,
+    out_pos: &mut usize,
+    out_size: usize,
+) -> xz_core::types::lzma_ret {
+    unsafe {
+        xz_core::common::easy_buffer_encoder::lzma_easy_buffer_encode(
+            preset,
+            check,
+            allocator,
+            core::slice::from_raw_parts(input, in_size),
+            ptr::NonNull::new(out).expect("Vec::as_mut_ptr is never NULL"),
+            out_pos,
+            out_size,
+        )
+    }
+}
+
+/// xz-core takes references and a slice; the other two backends take pointers and a
+/// size. This keeps one shape for the shared code below.
 #[cfg(feature = "xz-core")]
 unsafe fn lzma_index_buffer_decode(
     i: *mut *mut BackendIndex,
@@ -647,7 +674,11 @@ unsafe fn lzma_index_buffer_decode(
         // The caller leaves the slot uninitialised, which `&mut` may not cover.
         i.write(ptr::null_mut());
         xz_core::common::index_decoder::lzma_index_buffer_decode(
-            &mut *i, memlimit, allocator, input, in_pos, in_size,
+            &mut *i,
+            memlimit,
+            allocator,
+            core::slice::from_raw_parts(input, in_size),
+            in_pos,
         )
     }
 }
