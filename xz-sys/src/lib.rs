@@ -27,6 +27,7 @@ type wasm_size_t = usize;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 use self::wasm_size_t as size_t;
 use core::ptr::NonNull;
+use xz_core::buffer::{InBuf, OutBuf};
 
 /************************
  * Canonical type aliases
@@ -424,11 +425,12 @@ unsafe fn c_slice<'a>(buf: *const u8, size: size_t) -> &'a [u8] {
 }
 
 /// C's answer to a NULL argument. Out of line, so that a call that passes none
-/// pays for the tests only.
+/// pays for the tests only; `black_box` keeps the compiler from loading the answer
+/// ahead of them.
 #[cold]
 #[inline(never)]
 fn null_argument() -> lzma_ret {
-    LZMA_PROG_ERROR
+    core::hint::black_box(LZMA_PROG_ERROR)
 }
 
 /// The input of a single-call encoder. C accepts NULL only for an empty one.
@@ -441,6 +443,47 @@ unsafe fn c_input<'a>(input: *const u8, size: size_t) -> Option<&'a [u8]> {
         return if size == 0 { Some(&[]) } else { None };
     }
     Some(core::slice::from_raw_parts(input, size))
+}
+
+/// Calls a single-call decoder with C's buffers. C accepts NULL for a buffer with
+/// nothing left after its position; it is passed on as an empty one.
+///
+/// # Safety
+/// The pointers must be NULL or valid, the buffers up to their sizes.
+#[inline(always)]
+unsafe fn decode_buffers(
+    input: *const u8,
+    in_pos: *mut size_t,
+    in_size: size_t,
+    out: *mut u8,
+    out_pos: *mut size_t,
+    out_size: size_t,
+    decode: impl FnOnce(InBuf<'_>, &mut size_t, OutBuf<'_>, &mut size_t) -> lzma_ret,
+) -> lzma_ret {
+    if in_pos.is_null() || out_pos.is_null() {
+        return null_argument();
+    }
+    let (mut no_input, mut no_output);
+    let (mut in_pos, mut out_pos) = (c_mut(in_pos), c_mut(out_pos));
+    let input = if let Some(input) = NonNull::new(input.cast_mut()) {
+        InBuf::from_raw(input, in_size)
+    } else if *in_pos == in_size {
+        no_input = 0;
+        in_pos = &mut no_input;
+        InBuf::from(&[][..])
+    } else {
+        return null_argument();
+    };
+    let out = if let Some(out) = NonNull::new(out) {
+        OutBuf::from_raw(out, out_size)
+    } else if *out_pos == out_size {
+        no_output = 0;
+        out_pos = &mut no_output;
+        OutBuf::from(&mut [][..] as &mut [u8])
+    } else {
+        return null_argument();
+    };
+    decode(input, in_pos, out, out_pos)
 }
 
 /// Mutable form of [`c_slice`].
@@ -528,9 +571,8 @@ pub unsafe extern "C" fn lzma_easy_buffer_encode(
         check,
         normalize_c_allocator(allocator).cast(),
         input,
-        out,
+        OutBuf::from_raw(out, out_size),
         c_mut(out_pos),
-        out_size,
     )
 }
 
@@ -641,9 +683,8 @@ pub unsafe extern "C" fn lzma_stream_buffer_encode(
         check,
         normalize_c_allocator(allocator).cast(),
         input,
-        out,
+        OutBuf::from_raw(out, out_size),
         c_mut(out_pos),
-        out_size,
     )
 }
 
@@ -659,19 +700,28 @@ pub unsafe extern "C" fn lzma_stream_buffer_decode(
     out_pos: *mut size_t,
     out_size: size_t,
 ) -> lzma_ret {
-    if in_pos.is_null() || out_pos.is_null() {
+    // C rejects this flag before it reads `memlimit`, which it does not test.
+    if flags & LZMA_TELL_ANY_CHECK as u32 != 0 {
         return null_argument();
     }
-    xz_core::common::stream_buffer_decoder::lzma_stream_buffer_decode(
-        memlimit,
-        flags,
-        normalize_c_allocator(allocator).cast(),
+    decode_buffers(
         input,
-        c_mut(in_pos),
+        in_pos,
         in_size,
         out,
-        c_mut(out_pos),
+        out_pos,
         out_size,
+        |input, in_pos, out, out_pos| {
+            xz_core::common::stream_buffer_decoder::lzma_stream_buffer_decode(
+                c_mut(memlimit),
+                flags,
+                normalize_c_allocator(allocator).cast(),
+                input,
+                in_pos,
+                out,
+                out_pos,
+            )
+        },
     )
 }
 
@@ -772,9 +822,8 @@ pub unsafe extern "C" fn lzma_raw_buffer_encode(
         filters.cast(),
         normalize_c_allocator(allocator).cast(),
         input,
-        out,
+        OutBuf::from_raw(out, out_size),
         c_mut(out_pos),
-        out_size,
     )
 }
 
@@ -789,15 +838,20 @@ pub unsafe extern "C" fn lzma_raw_buffer_decode(
     out_pos: *mut size_t,
     out_size: size_t,
 ) -> lzma_ret {
+    // The other decoders accept NULL for a buffer with nothing left, this does not.
+    let (Some(input), Some(out)) = (NonNull::new(input.cast_mut()), NonNull::new(out)) else {
+        return null_argument();
+    };
+    if in_pos.is_null() || out_pos.is_null() {
+        return null_argument();
+    }
     xz_core::common::filter_buffer_decoder::lzma_raw_buffer_decode(
         filters.cast(),
         normalize_c_allocator(allocator).cast(),
-        input,
-        in_pos,
-        in_size,
-        out,
-        out_pos,
-        out_size,
+        InBuf::from_raw(input, in_size),
+        c_mut(in_pos),
+        OutBuf::from_raw(out, out_size),
+        c_mut(out_pos),
     )
 }
 
@@ -1180,9 +1234,8 @@ pub unsafe extern "C" fn lzma_block_buffer_encode(
         c_mut(block.cast()),
         normalize_c_allocator(allocator).cast(),
         input,
-        out,
+        OutBuf::from_raw(out, out_size),
         c_mut(out_pos),
-        out_size,
     )
 }
 
@@ -1211,9 +1264,8 @@ pub unsafe extern "C" fn lzma_block_uncomp_encode(
     xz_core::common::block_buffer_encoder::lzma_block_uncomp_encode(
         c_mut(block.cast()),
         input,
-        out,
+        OutBuf::from_raw(out, out_size),
         c_mut(out_pos),
-        out_size,
     )
 }
 
@@ -1234,18 +1286,23 @@ pub unsafe extern "C" fn lzma_block_buffer_decode(
     if block.is_null() {
         return null_argument();
     }
-    if in_pos.is_null() || out_pos.is_null() {
-        return null_argument();
-    }
-    xz_core::common::block_buffer_decoder::lzma_block_buffer_decode(
-        c_mut(block.cast()),
-        normalize_c_allocator(allocator).cast(),
+    decode_buffers(
         input,
-        c_mut(in_pos),
+        in_pos,
         in_size,
         out,
-        c_mut(out_pos),
+        out_pos,
         out_size,
+        |input, in_pos, out, out_pos| {
+            xz_core::common::block_buffer_decoder::lzma_block_buffer_decode(
+                c_mut(block.cast()),
+                normalize_c_allocator(allocator).cast(),
+                input,
+                in_pos,
+                out,
+                out_pos,
+            )
+        },
     )
 }
 
@@ -1439,14 +1496,16 @@ pub unsafe extern "C" fn lzma_index_buffer_encode(
     out_pos: *mut size_t,
     out_size: size_t,
 ) -> lzma_ret {
-    if i.is_null() {
-        return LZMA_PROG_ERROR;
+    if i.is_null() || out_pos.is_null() {
+        return null_argument();
     }
+    let Some(out) = NonNull::new(out) else {
+        return null_argument();
+    };
     xz_core::common::index_encoder::lzma_index_buffer_encode(
         c_ref(i.cast()),
-        out,
-        out_pos,
-        out_size,
+        OutBuf::from_raw(out, out_size),
+        c_mut(out_pos),
     )
 }
 
@@ -1502,11 +1561,14 @@ pub unsafe extern "C" fn lzma_index_hash_decode(
     in_pos: *mut size_t,
     in_size: size_t,
 ) -> lzma_ret {
+    // C answers this before it looks at the other two pointers, which may be NULL.
+    if *c_ref(in_pos) >= in_size {
+        return LZMA_BUF_ERROR;
+    }
     xz_core::common::index_hash::lzma_index_hash_decode(
         c_mut(index_hash.cast()),
-        input,
-        in_pos,
-        in_size,
+        c_slice(input, in_size),
+        c_mut(in_pos),
     )
 }
 

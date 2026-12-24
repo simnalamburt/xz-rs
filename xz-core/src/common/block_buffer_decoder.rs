@@ -1,9 +1,31 @@
+use crate::buffer::{InBuf, OutBuf};
 use crate::types::*;
 use core::ptr::NonNull;
 /// # Safety
-/// `input` must be readable from `*in_pos` up to `in_size` and `out` writable from
-/// `*out_pos` up to `out_size`. Each may be NULL only when that is nothing.
+/// `block.filters` must be valid for the decoder.
+#[inline(always)]
 pub unsafe fn lzma_block_buffer_decode(
+    block: &mut lzma_block,
+    allocator: *const lzma_allocator,
+    input: InBuf<'_>,
+    in_pos: &mut size_t,
+    out: OutBuf<'_>,
+    out_pos: &mut size_t,
+) -> lzma_ret {
+    block_buffer_decode(
+        block,
+        allocator,
+        input.as_ptr(),
+        in_pos,
+        input.len(),
+        out.as_mut_ptr(),
+        out_pos,
+        out.len(),
+    )
+}
+/// [`lzma_block_buffer_decode`] with the buffers taken apart, in C's order of
+/// arguments, so that the wrapper in xz-sys leaves them where they are.
+pub(crate) unsafe fn block_buffer_decode(
     block: &mut lzma_block,
     allocator: *const lzma_allocator,
     input: *const u8,
@@ -13,11 +35,7 @@ pub unsafe fn lzma_block_buffer_decode(
     out_pos: &mut size_t,
     out_size: size_t,
 ) -> lzma_ret {
-    if input.is_null() && *in_pos != in_size
-        || *in_pos > in_size
-        || out.is_null() && *out_pos != out_size
-        || *out_pos > out_size
-    {
+    if *in_pos > in_size || *out_pos > out_size {
         return LZMA_PROG_ERROR;
     }
     let mut block_decoder: lzma_next_coder = LZMA_NEXT_CODER_INIT;

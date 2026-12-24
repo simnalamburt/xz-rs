@@ -1,10 +1,32 @@
-use crate::common::stream_buffer_encoder::lzma_stream_buffer_encode;
+use crate::buffer::OutBuf;
+use crate::common::stream_buffer_encoder::stream_buffer_encode;
 use crate::types::*;
 use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 /// # Safety
-/// `out` must be writable from `*out_pos` up to `out_size`.
+/// `allocator` must be NULL or valid.
+#[inline(always)]
 pub unsafe fn lzma_easy_buffer_encode(
+    preset: u32,
+    check: lzma_check,
+    allocator: *const lzma_allocator,
+    input: &[u8],
+    out: OutBuf<'_>,
+    out_pos: &mut size_t,
+) -> lzma_ret {
+    easy_buffer_encode(
+        preset,
+        check,
+        allocator,
+        input,
+        out.as_non_null(),
+        out_pos,
+        out.len(),
+    )
+}
+/// [`lzma_easy_buffer_encode`] with the buffers taken apart, in C's order of
+/// arguments, so that the wrapper in xz-sys leaves them where they are.
+pub(crate) unsafe fn easy_buffer_encode(
     preset: u32,
     check: lzma_check,
     allocator: *const lzma_allocator,
@@ -18,7 +40,7 @@ pub unsafe fn lzma_easy_buffer_encode(
     if lzma_easy_preset(&mut opt_easy, preset) {
         return LZMA_OPTIONS_ERROR;
     }
-    lzma_stream_buffer_encode(
+    stream_buffer_encode(
         ::core::ptr::addr_of_mut!(opt_easy.filters) as *mut lzma_filter,
         check,
         allocator,

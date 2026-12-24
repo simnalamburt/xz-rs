@@ -1,9 +1,28 @@
+use crate::buffer::OutBuf;
 use crate::types::*;
 use core::ptr::NonNull;
 /// # Safety
-/// `filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends, and `out`
-/// writable from `*out_pos` up to `out_size`.
+/// `filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends.
+#[inline(always)]
 pub unsafe fn lzma_raw_buffer_encode(
+    filters: *const lzma_filter,
+    allocator: *const lzma_allocator,
+    input: &[u8],
+    out: OutBuf<'_>,
+    out_pos: &mut size_t,
+) -> lzma_ret {
+    raw_buffer_encode(
+        filters,
+        allocator,
+        input,
+        out.as_non_null(),
+        out_pos,
+        out.len(),
+    )
+}
+/// [`lzma_raw_buffer_encode`] with the buffers taken apart, in C's order of
+/// arguments, so that the wrapper in xz-sys leaves them where they are.
+pub(crate) unsafe fn raw_buffer_encode(
     filters: *const lzma_filter,
     allocator: *const lzma_allocator,
     input: &[u8],

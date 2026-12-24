@@ -1,3 +1,4 @@
+use crate::buffer::OutBuf;
 use crate::common::block_buffer_encoder::{lzma_block_buffer_bound64, lzma_block_uncomp_encode};
 use crate::common::filter_encoder::lzma_mt_block_size;
 use crate::common::outqueue::lzma_outq_memusage;
@@ -274,9 +275,13 @@ unsafe fn worker_encode(
             ret = lzma_block_uncomp_encode(
                 &mut (*thr).block_options,
                 core::slice::from_raw_parts((*thr).in_0, in_size),
-                NonNull::new_unchecked(::core::ptr::addr_of_mut!((*(*thr).outbuf).buf) as *mut u8),
+                OutBuf::from_raw(
+                    NonNull::new_unchecked(
+                        ::core::ptr::addr_of_mut!((*(*thr).outbuf).buf) as *mut u8
+                    ),
+                    out_size,
+                ),
                 &mut *out_pos,
-                out_size,
             );
             if ret != LZMA_OK {
                 worker_error(thr, LZMA_PROG_ERROR);

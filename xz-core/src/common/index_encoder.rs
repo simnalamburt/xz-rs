@@ -1,3 +1,4 @@
+use crate::buffer::OutBuf;
 use crate::common::index::{lzma_index_block_count, lzma_index_iter_init, lzma_index_iter_next};
 use crate::types::*;
 use core::ptr::NonNull;
@@ -206,13 +207,23 @@ pub unsafe fn lzma_index_encoder(strm: &mut lzma_stream, i: NonNull<lzma_index>)
     (*(*strm).internal).supported_actions[LZMA_FINISH as usize] = true;
     LZMA_OK
 }
+#[inline(always)]
 pub unsafe fn lzma_index_buffer_encode(
+    i: &lzma_index,
+    out: OutBuf<'_>,
+    out_pos: &mut size_t,
+) -> lzma_ret {
+    index_buffer_encode(i, out.as_mut_ptr(), out_pos, out.len())
+}
+/// [`lzma_index_buffer_encode`] with the output taken apart, as in
+/// `block_buffer_decode`.
+unsafe fn index_buffer_encode(
     i: &lzma_index,
     out: *mut u8,
     out_pos: *mut size_t,
     out_size: size_t,
 ) -> lzma_ret {
-    if out.is_null() || out_pos.is_null() || *out_pos > out_size {
+    if *out_pos > out_size {
         return LZMA_PROG_ERROR;
     }
     if ((out_size - *out_pos) as lzma_vli) < lzma_index_size(i) {

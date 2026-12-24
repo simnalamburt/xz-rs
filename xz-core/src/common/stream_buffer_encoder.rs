@@ -1,3 +1,4 @@
+use crate::buffer::OutBuf;
 use crate::common::block_buffer_encoder::{lzma_block_buffer_bound, lzma_block_buffer_encode};
 use crate::common::index_encoder::index_encode_all;
 use crate::types::*;
@@ -16,9 +17,29 @@ pub fn lzma_stream_buffer_bound(uncompressed_size: size_t) -> size_t {
     block_bound + HEADERS_BOUND as size_t
 }
 /// # Safety
-/// `filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends, and `out`
-/// writable from `*out_pos` up to `out_size`.
+/// `filters` must be NULL or a chain that `LZMA_VLI_UNKNOWN` ends.
+#[inline(always)]
 pub unsafe fn lzma_stream_buffer_encode(
+    filters: *mut lzma_filter,
+    check: lzma_check,
+    allocator: *const lzma_allocator,
+    input: &[u8],
+    out: OutBuf<'_>,
+    out_pos: &mut size_t,
+) -> lzma_ret {
+    stream_buffer_encode(
+        filters,
+        check,
+        allocator,
+        input,
+        out.as_non_null(),
+        out_pos,
+        out.len(),
+    )
+}
+/// [`lzma_stream_buffer_encode`] with the buffers taken apart, in C's order of
+/// arguments, so that the wrapper in xz-sys leaves them where they are.
+pub(crate) unsafe fn stream_buffer_encode(
     filters: *mut lzma_filter,
     check: lzma_check,
     allocator: *const lzma_allocator,
@@ -98,8 +119,13 @@ pub unsafe fn lzma_stream_buffer_encode(
         reserved_bool8: 0,
     };
     if !input.is_empty() {
-        let ret: lzma_ret =
-            lzma_block_buffer_encode(&mut block, allocator, input, out, &mut out_pos, out_size);
+        let ret: lzma_ret = lzma_block_buffer_encode(
+            &mut block,
+            allocator,
+            input,
+            OutBuf::from_raw(out, out_size),
+            &mut out_pos,
+        );
         if ret != LZMA_OK {
             return ret;
         }

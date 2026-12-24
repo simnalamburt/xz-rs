@@ -1117,8 +1117,11 @@ unsafe fn stream_decode_mt(
                     return LZMA_OK;
                 }
                 let in_old_2: size_t = *in_pos;
-                let ret_5: lzma_ret =
-                    lzma_index_hash_decode(&mut *coder.index_hash, in_0, in_pos, in_size);
+                let ret_5: lzma_ret = lzma_index_hash_decode(
+                    &mut *coder.index_hash,
+                    c_slice(in_0, in_size),
+                    c_mut(in_pos),
+                );
                 (*coder.shared).progress_in += (*in_pos - in_old_2) as u64;
                 if ret_5 != LZMA_STREAM_END {
                     return ret_5;

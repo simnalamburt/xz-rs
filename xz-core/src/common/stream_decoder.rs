@@ -185,8 +185,11 @@ unsafe fn stream_decode(
                 if *in_pos >= in_size {
                     return LZMA_OK;
                 }
-                let ret: lzma_ret =
-                    lzma_index_hash_decode(&mut *coder.index_hash, input, in_pos, in_size);
+                let ret: lzma_ret = lzma_index_hash_decode(
+                    &mut *coder.index_hash,
+                    c_slice(input, in_size),
+                    c_mut(in_pos),
+                );
                 if ret != LZMA_STREAM_END {
                     return ret;
                 }

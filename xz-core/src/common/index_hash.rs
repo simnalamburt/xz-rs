@@ -134,15 +134,28 @@ pub unsafe fn lzma_index_hash_append(
     }
     LZMA_OK
 }
+/// Goes on decoding an Index from `input`, starting at `*in_pos`.
+#[inline(always)]
 pub unsafe fn lzma_index_hash_decode(
+    index_hash: &mut lzma_index_hash,
+    input: &[u8],
+    in_pos: &mut size_t,
+) -> lzma_ret {
+    if *in_pos >= input.len() {
+        return LZMA_BUF_ERROR;
+    }
+    index_hash_decode(index_hash, input.as_ptr(), in_pos, input.len())
+}
+/// # Safety
+/// `input` must be readable for `in_size` bytes, and `*in_pos` less than that.
+unsafe fn index_hash_decode(
     index_hash: &mut lzma_index_hash,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
 ) -> lzma_ret {
-    if *in_pos >= in_size {
-        return LZMA_BUF_ERROR;
-    }
+    // The callers have made this test, so the loop need not start with it.
+    core::hint::assert_unchecked(*in_pos < in_size);
     let in_start: size_t = *in_pos;
     let mut ret: lzma_ret = LZMA_OK;
     while *in_pos < in_size {
