@@ -550,6 +550,40 @@ macro_rules! encode_easy_impl {
     }};
 }
 
+macro_rules! encode_match_finder_impl {
+    ($sys:ident, $input:expr, $mf:expr, $preset:expr) => {{
+        let mut options: $sys::lzma_options_lzma = mem::zeroed();
+        assert_eq!($sys::lzma_lzma_preset(&mut options, $preset) as u32, 0);
+        options.dict_size = 1 << 16;
+        options.mf = $mf;
+        let filters = [
+            $sys::lzma_filter {
+                id: $sys::LZMA_FILTER_LZMA2 as _,
+                options: ptr::from_mut(&mut options).cast(),
+            },
+            $sys::lzma_filter {
+                id: $sys::LZMA_VLI_UNKNOWN as _,
+                options: ptr::null_mut(),
+            },
+        ];
+        let mut out = vec![0u8; $sys::lzma_stream_buffer_bound($input.len())];
+        let mut out_pos: usize = 0;
+        let ret = $sys::lzma_stream_buffer_encode(
+            filters.as_ptr().cast_mut(),
+            $sys::LZMA_CHECK_CRC32,
+            ptr::null(),
+            $input.as_ptr(),
+            $input.len(),
+            out.as_mut_ptr(),
+            &mut out_pos,
+            out.len(),
+        );
+        assert_eq!(ret as u32, $sys::LZMA_OK as u32);
+        out.truncate(out_pos);
+        out
+    }};
+}
+
 macro_rules! decode_stream_impl {
     ($sys:ident, $input:expr, $expected_size_hint:expr) => {{
         let mut out = Vec::with_capacity($expected_size_hint.max(256));
@@ -637,6 +671,36 @@ fn deterministic_payload(case: usize) -> Vec<u8> {
         out.push((x.wrapping_mul(0x2545F4914F6CDD1D) & 0xFF) as u8);
     }
     out
+}
+
+// The presets use HC4 and BT4 only.
+#[test]
+fn every_match_finder_encodes_like_c() {
+    // Few distinct bytes, so that there are matches to find.
+    let input: Vec<u8> = (5..11)
+        .flat_map(deterministic_payload)
+        .map(|byte| byte & 3)
+        .collect();
+    macro_rules! compare {
+        ($($mf:ident),+) => {$(
+            for preset in [1, 6] {
+                let (c, rs) = unsafe {
+                    (
+                        encode_match_finder_impl!(liblzma_sys, input, liblzma_sys::$mf, preset),
+                        encode_match_finder_impl!(xz_sys, input, xz_sys::$mf, preset),
+                    )
+                };
+                assert!(c == rs, "{} preset {preset}", stringify!($mf));
+            }
+        )+};
+    }
+    compare!(
+        LZMA_MF_HC3,
+        LZMA_MF_HC4,
+        LZMA_MF_BT2,
+        LZMA_MF_BT3,
+        LZMA_MF_BT4
+    );
 }
 
 #[test]

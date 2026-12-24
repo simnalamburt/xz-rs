@@ -448,12 +448,11 @@ pub(crate) unsafe fn lzma_mf_bt2_find(mf: *mut lzma_mf, matches: *mut lzma_match
 #[inline]
 pub(crate) unsafe fn lzma_mf_bt2_skip(mf: *mut lzma_mf, mut amount: u32) {
     loop {
-        let mut len_limit: u32 = mf_avail(mf);
-        if (*mf).nice_len <= len_limit {
-            len_limit = (*mf).nice_len;
-        } else if len_limit < 2 || true && (*mf).action == LZMA_SYNC_FLUSH {
+        let avail: u32 = mf_avail(mf);
+        if avail < (*mf).nice_len && (avail < 2 || (*mf).action == LZMA_SYNC_FLUSH) {
             move_pending(mf);
         } else {
+            let len_limit: u32 = core::cmp::min(avail, (*mf).nice_len);
             let cur: *const u8 = mf_ptr(mf);
             let pos: u32 = (*mf).read_pos.wrapping_add((*mf).offset);
             let hash_value: u32 = *cur as u32 | (*cur.offset(1) as u32) << 8;
@@ -540,12 +539,11 @@ pub(crate) unsafe fn lzma_mf_bt3_find(mf: *mut lzma_mf, matches: *mut lzma_match
 #[inline]
 pub(crate) unsafe fn lzma_mf_bt3_skip(mf: *mut lzma_mf, mut amount: u32) {
     loop {
-        let mut len_limit: u32 = mf_avail(mf);
-        if (*mf).nice_len <= len_limit {
-            len_limit = (*mf).nice_len;
-        } else if len_limit < 3 || true && (*mf).action == LZMA_SYNC_FLUSH {
+        let avail: u32 = mf_avail(mf);
+        if avail < (*mf).nice_len && (avail < 3 || (*mf).action == LZMA_SYNC_FLUSH) {
             move_pending(mf);
         } else {
+            let len_limit: u32 = core::cmp::min(avail, (*mf).nice_len);
             let cur: *const u8 = mf_ptr(mf);
             let pos: u32 = (*mf).read_pos.wrapping_add((*mf).offset);
             let temp: u32 = lzma_crc32_table[0][*cur as usize] ^ *cur.offset(1) as u32;
