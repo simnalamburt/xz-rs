@@ -2,17 +2,71 @@ use crate::types::{LZMA_VLI_UNKNOWN, lzma_filter, lzma_filter_info};
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 
-/// A filter chain in C's form: the filters, then an entry whose `id` is
-/// `LZMA_VLI_UNKNOWN`. A slice would need its length counted first; this is one
-/// pointer, and the filters are borrowed one after the other up to that entry.
+/// The pointer to the first entry of an array that a marker ends, as C passes them. A
+/// slice would need its length counted first.
+#[repr(transparent)]
+pub struct Chain<'a, T> {
+    first: NonNull<T>,
+    entries: PhantomData<&'a [T]>,
+}
+
+/// The filters, then an entry whose `id` is `LZMA_VLI_UNKNOWN`. They are borrowed one
+/// after the other up to that entry.
 ///
 /// `lzma_filter::options` keeps C's contract: NULL, or the options struct that `id`
 /// names.
-#[derive(Clone, Copy)]
-#[repr(transparent)]
-pub struct FilterChain<'a> {
-    first: NonNull<lzma_filter>,
-    filters: PhantomData<&'a [lzma_filter]>,
+pub type FilterChain<'a> = Chain<'a, lzma_filter>;
+
+/// The coders that a [`FilterChain`] resolves to, in the order they call each other.
+/// An entry whose `init` is `None` ends it.
+pub type CoderChain<'a> = Chain<'a, lzma_filter_info>;
+
+impl<T> Clone for Chain<'_, T> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Chain<'_, T> {}
+
+impl<'a, T> Chain<'a, T> {
+    /// # Safety
+    /// For the lifetime, `first` must be readable up to the entry that ends the
+    /// chain, that one included.
+    #[inline(always)]
+    pub const unsafe fn from_ptr(first: NonNull<T>) -> Self {
+        Self {
+            first,
+            entries: PhantomData,
+        }
+    }
+    /// The chain that C passes, or `None` for NULL.
+    ///
+    /// # Safety
+    /// As [`Self::from_ptr`], or NULL.
+    #[inline(always)]
+    pub unsafe fn from_nullable(first: *const T) -> Option<Self> {
+        NonNull::new(first.cast_mut()).map(|first| Self::from_ptr(first))
+    }
+    /// The first entry, or the one that ends the chain.
+    #[inline(always)]
+    pub(crate) const fn first(self) -> &'a T {
+        // SAFETY: see from_ptr.
+        unsafe { self.first.as_ref() }
+    }
+    /// What follows the first entry.
+    ///
+    /// # Safety
+    /// The chain must not be empty.
+    #[inline(always)]
+    pub(crate) const unsafe fn rest(self) -> Self {
+        Self::from_ptr(self.first.add(1))
+    }
+    #[inline(always)]
+    pub(crate) const fn as_ptr(self) -> *const T {
+        self.first.as_ptr()
+    }
 }
 
 impl<'a> FilterChain<'a> {
@@ -30,46 +84,8 @@ impl<'a> FilterChain<'a> {
         filters
             .iter()
             .any(|filter| filter.id == LZMA_VLI_UNKNOWN)
-            .then_some(Self {
-                first: NonNull::from(filters).cast(),
-                filters: PhantomData,
-            })
-    }
-    /// # Safety
-    /// For the lifetime, `first` must be readable up to an entry whose `id` is
-    /// `LZMA_VLI_UNKNOWN`, that one included.
-    #[inline(always)]
-    pub const unsafe fn from_ptr(first: NonNull<lzma_filter>) -> Self {
-        Self {
-            first,
-            filters: PhantomData,
-        }
-    }
-    /// The filters of a C struct, which may be NULL.
-    ///
-    /// # Safety
-    /// As [`Self::from_ptr`], or NULL.
-    #[inline(always)]
-    pub(crate) unsafe fn from_nullable(first: *const lzma_filter) -> Option<Self> {
-        NonNull::new(first.cast_mut()).map(|first| Self::from_ptr(first))
-    }
-    /// The first entry: a filter, or the entry that ends the chain.
-    #[inline(always)]
-    pub(crate) const fn first(self) -> &'a lzma_filter {
-        // SAFETY: see from_ptr.
-        unsafe { self.first.as_ref() }
-    }
-    /// What follows the first filter.
-    ///
-    /// # Safety
-    /// The chain must not be empty.
-    #[inline(always)]
-    pub(crate) const unsafe fn rest(self) -> Self {
-        Self::from_ptr(self.first.add(1))
-    }
-    #[inline(always)]
-    pub(crate) const fn as_ptr(self) -> *const lzma_filter {
-        self.first.as_ptr()
+            // SAFETY: that entry ends the chain.
+            .then(|| unsafe { Self::from_ptr(NonNull::from(filters).cast()) })
     }
     #[inline(always)]
     pub const fn iter(self) -> Filters<'a> {
@@ -94,42 +110,6 @@ impl<'a> Iterator for Filters<'a> {
             self.0 = self.0.rest();
             Some(filter)
         }
-    }
-}
-
-/// The coders that a [`FilterChain`] resolves to, in the order they call each other.
-/// An entry whose `init` is `None` ends it.
-#[derive(Clone, Copy)]
-#[repr(transparent)]
-pub struct CoderChain<'a> {
-    first: NonNull<lzma_filter_info>,
-    coders: PhantomData<&'a [lzma_filter_info]>,
-}
-
-impl<'a> CoderChain<'a> {
-    /// # Safety
-    /// For the lifetime, `first` must be readable up to the entry that ends the
-    /// chain, that one included.
-    #[inline(always)]
-    pub(crate) const unsafe fn from_ptr(first: NonNull<lzma_filter_info>) -> Self {
-        Self {
-            first,
-            coders: PhantomData,
-        }
-    }
-    /// The first entry: a coder, or the entry that ends the chain.
-    #[inline(always)]
-    pub(crate) const fn first(self) -> &'a lzma_filter_info {
-        // SAFETY: see from_ptr.
-        unsafe { self.first.as_ref() }
-    }
-    /// What follows the first coder.
-    ///
-    /// # Safety
-    /// The chain must not be empty.
-    #[inline(always)]
-    pub(crate) const unsafe fn rest(self) -> Self {
-        Self::from_ptr(self.first.add(1))
     }
 }
 

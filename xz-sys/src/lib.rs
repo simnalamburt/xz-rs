@@ -489,15 +489,6 @@ unsafe fn decode_buffers(
     decode(input, in_pos, out, out_pos)
 }
 
-/// The chain that C passes, or `None` for NULL.
-///
-/// # Safety
-/// `filters` must be NULL or readable up to the entry that ends the chain.
-#[inline(always)]
-unsafe fn c_filters<'a>(filters: *const lzma_filter) -> Option<FilterChain<'a>> {
-    NonNull::new(filters.cast_mut()).map(|filters| FilterChain::from_ptr(filters))
-}
-
 /// Mutable form of [`c_slice`].
 ///
 /// # Safety
@@ -601,7 +592,7 @@ pub unsafe extern "C" fn lzma_stream_encoder(
     };
     // C rejects NULL from inside the init function that lzma_next_strm_init calls
     // once the stream is initialised.
-    let Some(filters) = c_filters(filters) else {
+    let Some(filters) = FilterChain::from_nullable(filters) else {
         return strm_init_failed(strm);
     };
     xz_core::common::stream_encoder::lzma_stream_encoder(strm, filters, check)
@@ -695,7 +686,7 @@ pub unsafe extern "C" fn lzma_stream_buffer_encode(
     if out_pos.is_null() {
         return null_argument();
     }
-    let Some(filters) = c_filters(filters) else {
+    let Some(filters) = FilterChain::from_nullable(filters) else {
         return null_argument();
     };
     xz_core::common::stream_buffer_encoder::lzma_stream_buffer_encode(
@@ -767,7 +758,7 @@ pub unsafe extern "C" fn lzma_filters_copy(
     dest: *mut lzma_filter,
     allocator: *const lzma_allocator,
 ) -> lzma_ret {
-    let (Some(src), Some(dest)) = (c_filters(src), NonNull::new(dest)) else {
+    let (Some(src), Some(dest)) = (FilterChain::from_nullable(src), NonNull::new(dest)) else {
         return null_argument();
     };
     xz_core::common::filter_common::lzma_filters_copy(
@@ -779,7 +770,7 @@ pub unsafe extern "C" fn lzma_filters_copy(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_raw_encoder_memusage(filters: *const lzma_filter) -> u64 {
-    let Some(filters) = c_filters(filters) else {
+    let Some(filters) = FilterChain::from_nullable(filters) else {
         return u64::MAX;
     };
     xz_core::common::filter_encoder::lzma_raw_encoder_memusage(filters)
@@ -787,7 +778,7 @@ pub unsafe extern "C" fn lzma_raw_encoder_memusage(filters: *const lzma_filter) 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_raw_decoder_memusage(filters: *const lzma_filter) -> u64 {
-    let Some(filters) = c_filters(filters) else {
+    let Some(filters) = FilterChain::from_nullable(filters) else {
         return u64::MAX;
     };
     xz_core::common::filter_decoder::lzma_raw_decoder_memusage(filters)
@@ -803,7 +794,7 @@ pub unsafe extern "C" fn lzma_raw_encoder(
     };
     // C rejects NULL from inside the init function that lzma_next_strm_init calls
     // once the stream is initialised.
-    let Some(filters) = c_filters(filters) else {
+    let Some(filters) = FilterChain::from_nullable(filters) else {
         return strm_init_failed(strm);
     };
     xz_core::common::filter_encoder::lzma_raw_encoder(strm, filters)
@@ -819,7 +810,7 @@ pub unsafe extern "C" fn lzma_raw_decoder(
     };
     // C rejects NULL from inside the init function that lzma_next_strm_init calls
     // once the stream is initialised.
-    let Some(filters) = c_filters(filters) else {
+    let Some(filters) = FilterChain::from_nullable(filters) else {
         return strm_init_failed(strm);
     };
     xz_core::common::filter_decoder::lzma_raw_decoder(strm, filters)
@@ -834,7 +825,7 @@ pub unsafe extern "C" fn lzma_filters_update(
         return LZMA_PROG_ERROR;
     };
     // C looks at the stream before it looks at the chain.
-    let filters = c_filters(filters).unwrap_or(FilterChain::EMPTY);
+    let filters = FilterChain::from_nullable(filters).unwrap_or(FilterChain::EMPTY);
     xz_core::common::filter_encoder::lzma_filters_update(strm, filters)
 }
 
@@ -859,7 +850,7 @@ pub unsafe extern "C" fn lzma_raw_buffer_encode(
     if out_pos.is_null() {
         return null_argument();
     }
-    let Some(filters) = c_filters(filters) else {
+    let Some(filters) = FilterChain::from_nullable(filters) else {
         return null_argument();
     };
     xz_core::common::filter_buffer_encoder::lzma_raw_buffer_encode(
@@ -889,7 +880,7 @@ pub unsafe extern "C" fn lzma_raw_buffer_decode(
     if in_pos.is_null() || out_pos.is_null() {
         return null_argument();
     }
-    let Some(filters) = c_filters(filters) else {
+    let Some(filters) = FilterChain::from_nullable(filters) else {
         return null_argument();
     };
     xz_core::common::filter_buffer_decoder::lzma_raw_buffer_decode(
@@ -947,7 +938,7 @@ pub unsafe extern "C" fn lzma_properties_decode(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_mt_block_size(filters: *const lzma_filter) -> u64 {
-    let Some(filters) = c_filters(filters) else {
+    let Some(filters) = FilterChain::from_nullable(filters) else {
         return u64::MAX;
     };
     xz_core::common::filter_encoder::lzma_mt_block_size(filters)
