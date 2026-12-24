@@ -1802,6 +1802,11 @@ pub unsafe extern "C" fn lzma_stream_decoder_mt(
     let Some(strm) = c_stream(strm) else {
         return LZMA_PROG_ERROR;
     };
+    // C rejects NULL from inside the init function that lzma_next_strm_init calls
+    // once the stream is initialised.
+    if options.is_null() {
+        return strm_init_failed(strm);
+    }
     xz_core::common::stream_mt::lzma_stream_decoder_mt(strm, c_ref(options.cast()))
 }
 

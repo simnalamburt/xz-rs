@@ -960,6 +960,9 @@ unsafe fn stream_decode_mt(
                 }
                 lzma_outq_clear_cache(::core::ptr::addr_of_mut!(coder.outq), allocator);
                 threads_end(coder, allocator);
+                // Set before the init, so that lzma_memusage tells how much was needed
+                // if the init fails.
+                coder.mem_direct_mode = coder.mem_next_filters;
                 (*coder.block_options).filters =
                     ::core::ptr::addr_of_mut!(coder.filters) as *mut lzma_filter;
                 let ret_3: lzma_ret = lzma_block_decoder_init(
@@ -975,7 +978,6 @@ unsafe fn stream_decode_mt(
                 if ret_3 != LZMA_OK {
                     return ret_3;
                 }
-                coder.mem_direct_mode = coder.mem_next_filters;
                 coder.sequence = SEQ_BLOCK_DIRECT_RUN;
                 block_state = STREAM_MT_BLOCK_DIRECT_RUN;
             }
@@ -1065,7 +1067,11 @@ unsafe fn stream_decode_mt(
             STREAM_MT_BLOCK_HEADER => {
                 let in_old_0: size_t = *in_pos;
                 let ret_0: lzma_ret = decode_block_header(coder, allocator, in_0, in_pos, in_size);
+                // Workers may finish earlier Blocks and update this at the same time.
+                // In the other sequences that touch the progress, none is active.
+                mythread_mutex_lock(::core::ptr::addr_of_mut!((*coder.shared).mutex));
                 (*coder.shared).progress_in += (*in_pos - in_old_0) as u64;
+                mythread_mutex_unlock(::core::ptr::addr_of_mut!((*coder.shared).mutex));
                 if ret_0 == LZMA_OK {
                     if action == LZMA_FINISH && coder.fail_fast {
                         threads_stop(coder);
@@ -1319,9 +1325,6 @@ unsafe fn stream_decode_mt(
     }
 }
 unsafe fn stream_decoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const lzma_allocator) {
-    // stream_decoder_mt_end() in stream_decoder_mt.c likewise frees the coder
-    // without destroying coder->mutex and coder->cond. Kept that way to stay
-    // identical to the C original.
     threads_end(coder, allocator);
     lzma_outq_end(::core::ptr::addr_of_mut!(coder.outq), allocator);
     lzma_next_end(::core::ptr::addr_of_mut!(coder.block_decoder), allocator);
@@ -1333,6 +1336,8 @@ unsafe fn stream_decoder_mt_end(coder: &mut lzma_stream_coder, allocator: *const
         lzma_index_hash_end(index_hash, allocator);
     }
     crate::alloc::internal_free(coder.block_options, allocator);
+    mythread_cond_destroy(::core::ptr::addr_of_mut!((*coder.shared).cond));
+    mythread_mutex_destroy(::core::ptr::addr_of_mut!((*coder.shared).mutex));
     crate::alloc::internal_free(coder.shared, allocator);
 }
 unsafe fn stream_decoder_mt_get_check(coder: &lzma_stream_coder) -> lzma_check {
@@ -1362,6 +1367,12 @@ unsafe fn stream_decoder_mt_memconfig(
             mythread_j_1829 = 1;
         }
         mythread_i_1829 = 1;
+    }
+    // If the next Block needs more than memlimit_stop, decoding stops here. The
+    // application has to learn how much that is, and must not set a new limit that
+    // is still too low.
+    if coder.sequence == SEQ_BLOCK_INIT && *memusage < coder.mem_next_filters {
+        *memusage = coder.mem_next_filters;
     }
     if *memusage < LZMA_MEMUSAGE_BASE {
         *memusage = LZMA_MEMUSAGE_BASE;
