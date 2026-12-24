@@ -273,10 +273,9 @@ unsafe fn worker_encode(
             *out_pos = 0;
             ret = lzma_block_uncomp_encode(
                 &mut (*thr).block_options,
-                (*thr).in_0,
-                in_size,
-                ::core::ptr::addr_of_mut!((*(*thr).outbuf).buf) as *mut u8,
-                out_pos,
+                core::slice::from_raw_parts((*thr).in_0, in_size),
+                NonNull::new_unchecked(::core::ptr::addr_of_mut!((*(*thr).outbuf).buf) as *mut u8),
+                &mut *out_pos,
                 out_size,
             );
             if ret != LZMA_OK {

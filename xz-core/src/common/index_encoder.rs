@@ -218,6 +218,20 @@ pub unsafe fn lzma_index_buffer_encode(
     if ((out_size - *out_pos) as lzma_vli) < lzma_index_size(i) {
         return LZMA_BUF_ERROR;
     }
+    index_encode_all(i, out, out_pos, out_size)
+}
+/// [`lzma_index_buffer_encode`] without its checks.
+///
+/// # Safety
+/// `out` must be writable from `*out_pos` up to `out_size`, which must leave at
+/// least `lzma_index_size(i)` bytes.
+#[inline(always)]
+pub(crate) unsafe fn index_encode_all(
+    i: &lzma_index,
+    out: *mut u8,
+    out_pos: *mut size_t,
+    out_size: size_t,
+) -> lzma_ret {
     let mut coder: lzma_index_coder = lzma_index_coder {
         sequence: SEQ_INDICATOR,
         index: core::ptr::null(),
