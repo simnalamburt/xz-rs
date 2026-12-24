@@ -106,6 +106,7 @@ impl lzma_lz_decoder {
         }
     }
 
+    #[inline]
     pub unsafe fn end(&mut self, allocator: *const lzma_allocator) {
         match *self {
             Self::Lzma1(coder) => crate::alloc::internal_free(coder, allocator),
