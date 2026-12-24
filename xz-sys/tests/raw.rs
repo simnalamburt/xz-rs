@@ -121,3 +121,45 @@ fn every_match_finder_round_trips() {
         }
     }
 }
+
+// test_preset_dict of test_raw.c. The match finders used to compare bytes after
+// the dictionary that nothing had initialized. That changed no answer, so only
+// Miri and Valgrind see it.
+#[test]
+fn preset_dictionary_round_trips() {
+    let preset_dict = [1u8, 2, 3, 4, 1, 2, 3, 4];
+    let input = [1u8, 2, 3, 4, 1, 2, 3, 4, 9, 0, 0, 0, 0, 0, 0, 0];
+    let mut options = preset(4);
+    options.dict_size = 4096;
+    options.nice_len = 4;
+    options.preset_dict = preset_dict.as_ptr();
+    options.preset_dict_size = preset_dict.len() as u32;
+
+    let filters = lzma2(&mut options);
+    let mut encoded = [0u8; 128];
+    let mut size = 0;
+    let ret = unsafe {
+        lzma_raw_buffer_encode(
+            filters.as_ptr(),
+            ptr::null(),
+            input.as_ptr(),
+            input.len(),
+            encoded.as_mut_ptr(),
+            &mut size,
+            encoded.len(),
+        )
+    };
+    assert_eq!(ret, LZMA_OK);
+    let encoded = &encoded[..size];
+    assert_eq!(
+        decode(&filters, encoded, input.len()),
+        (LZMA_OK, input.to_vec())
+    );
+
+    // The raw stream doesn't start with a dictionary reset, so it needs the
+    // dictionary.
+    options.preset_dict = ptr::null();
+    options.preset_dict_size = 0;
+    let filters = lzma2(&mut options);
+    assert_eq!(decode(&filters, encoded, input.len()).0, LZMA_DATA_ERROR);
+}
