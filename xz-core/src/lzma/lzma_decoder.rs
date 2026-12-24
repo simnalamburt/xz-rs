@@ -31,6 +31,11 @@ pub struct lzma_lzma1_decoder {
     pub literal_mask: u32,
     pub uncompressed_size: lzma_vli,
     pub allow_eopm: bool,
+    /// The next symbol may be the end marker. True from the start when the
+    /// uncompressed size is unknown, or with `allow_eopm` once that many bytes have
+    /// been written. It is kept here because the input of a call can end in the
+    /// middle of the marker.
+    pub eopm_is_valid: bool,
     pub sequence: lzma_decoder_seq,
     /// Where in this struct the probabilities of the symbol being decoded are,
     /// in bytes. C keeps the pointer; one saved here would not survive the
@@ -1643,7 +1648,6 @@ pub(crate) unsafe fn lzma_decode(
     let literal_context_bits: u32 = coder.literal_context_bits;
     let mut pos_state: u32 = (dict.pos & pos_mask as size_t) as u32;
     let mut ret: lzma_ret = LZMA_OK;
-    let mut eopm_is_valid: bool = coder.uncompressed_size == LZMA_VLI_UNKNOWN;
     let mut might_finish_without_eopm: bool = false;
     if coder.uncompressed_size != LZMA_VLI_UNKNOWN
         && coder.uncompressed_size <= dict.limit.wrapping_sub(dict.pos) as lzma_vli
@@ -2259,7 +2263,7 @@ pub(crate) unsafe fn lzma_decode(
                         block_state = BLOCK_RETURN;
                         continue;
                     } else {
-                        eopm_is_valid = true;
+                        coder.eopm_is_valid = true;
                     }
                 }
                 if rc.range < RC_TOP_VALUE as u32 {
@@ -2880,7 +2884,7 @@ pub(crate) unsafe fn lzma_decode(
             }
             _ => {}
         }
-        if eopm_is_valid {
+        if coder.eopm_is_valid {
             block_state = BLOCK_EOPM;
             continue;
         }
@@ -2928,6 +2932,7 @@ pub(crate) unsafe fn lzma_decoder_uncompressed(
 ) {
     coder.uncompressed_size = uncompressed_size;
     coder.allow_eopm = allow_eopm;
+    coder.eopm_is_valid = uncompressed_size == LZMA_VLI_UNKNOWN;
 }
 pub(crate) unsafe fn lzma_decoder_reset(coder: &mut lzma_lzma1_decoder, opt: *const c_void) {
     let options: *const lzma_options_lzma = opt as *const lzma_options_lzma;
