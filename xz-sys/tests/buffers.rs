@@ -321,13 +321,7 @@ fn positions_count_from_the_start_of_the_buffers() {
             &mut op,
             out.len(),
         );
-        // C restores the position before it asks whether the input ran out, but
-        // only in the Stream decoder.
-        let truncated = match name {
-            "stream" => LZMA_BUF_ERROR,
-            _ => LZMA_DATA_ERROR,
-        };
-        assert_eq!((ret, ip, op), (truncated, 5, 7), "{name}");
+        assert_eq!((ret, ip, op), (LZMA_DATA_ERROR, 5, 7), "{name}");
     });
 }
 

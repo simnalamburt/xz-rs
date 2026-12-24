@@ -112,6 +112,9 @@ pub unsafe fn lzma_next_end(next: *mut lzma_next_coder, allocator: *const lzma_a
     *next = LZMA_NEXT_CODER_INIT;
 }
 pub unsafe fn lzma_strm_init(strm: &mut lzma_stream) -> lzma_ret {
+    // First, so that the totals are also zero if the initialisation fails.
+    (*strm).total_in = 0;
+    (*strm).total_out = 0;
     if (*strm).internal.is_null() {
         (*strm).internal = lzma_alloc_object::<lzma_internal>(lzma_stream_allocator(strm));
         if (*strm).internal.is_null() {
@@ -127,8 +130,6 @@ pub unsafe fn lzma_strm_init(strm: &mut lzma_stream) -> lzma_ret {
     (*(*strm).internal).sequence = ISEQ_RUN;
     (*(*strm).internal).allow_buf_error = false;
     (*(*strm).internal).avail_in = 0;
-    (*strm).total_in = 0;
-    (*strm).total_out = 0;
     LZMA_OK
 }
 pub unsafe fn lzma_code(strm: &mut lzma_stream, action: lzma_action) -> lzma_ret {
@@ -278,13 +279,12 @@ pub unsafe fn lzma_get_progress(
     progress_in: &mut u64,
     progress_out: &mut u64,
 ) {
-    if (*strm).internal.is_null() {
-        *progress_in = 0;
-        *progress_out = 0;
-        return;
-    }
-
-    match (*(*strm).internal).next.get_progress() {
+    let progress = if (*strm).internal.is_null() {
+        None
+    } else {
+        (*(*strm).internal).next.get_progress()
+    };
+    match progress {
         Some((i, o)) => {
             *progress_in = i;
             *progress_out = o;

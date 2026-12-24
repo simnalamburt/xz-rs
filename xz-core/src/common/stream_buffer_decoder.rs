@@ -39,8 +39,6 @@ pub unsafe fn lzma_stream_buffer_decode(
         if ret == LZMA_STREAM_END {
             ret = LZMA_OK;
         } else {
-            *in_pos = in_start;
-            *out_pos = out_start;
             if ret == LZMA_OK {
                 if *in_pos == in_size {
                     ret = LZMA_DATA_ERROR;
@@ -51,6 +49,8 @@ pub unsafe fn lzma_stream_buffer_decode(
                 let mut memusage: u64 = 0;
                 stream_decoder.memconfig(memlimit, ::core::ptr::addr_of_mut!(memusage), 0);
             }
+            *in_pos = in_start;
+            *out_pos = out_start;
         }
     }
     lzma_next_end(::core::ptr::addr_of_mut!(stream_decoder), allocator);
