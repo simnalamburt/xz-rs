@@ -183,6 +183,12 @@ pub(crate) unsafe fn lzma_alone_decoder_init(
         }
         (*next).set_coder(coder);
         (*coder).next = LZMA_NEXT_CODER_INIT;
+        (*coder).memusage = LZMA_MEMUSAGE_BASE;
+    }
+    // Do not keep what an earlier use left allocated if it is over the new limit.
+    if (*coder).memusage > memlimit {
+        lzma_next_end(::core::ptr::addr_of_mut!((*coder).next), allocator);
+        (*coder).memusage = LZMA_MEMUSAGE_BASE;
     }
     (*coder).sequence = SEQ_PROPERTIES;
     (*coder).picky = picky;
@@ -192,7 +198,6 @@ pub(crate) unsafe fn lzma_alone_decoder_init(
     (*coder).options.preset_dict_size = 0;
     (*coder).uncompressed_size = 0;
     (*coder).memlimit = if 1 > memlimit { 1 } else { memlimit };
-    (*coder).memusage = LZMA_MEMUSAGE_BASE;
     LZMA_OK
 }
 impl NextCoder for lzma_alone_coder {

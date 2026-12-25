@@ -4,6 +4,85 @@ pub const HASH_2_MASK: c_uint = HASH_2_SIZE.wrapping_sub(1);
 pub const HASH_3_MASK: c_uint = HASH_3_SIZE.wrapping_sub(1);
 pub const FIX_3_HASH_SIZE: c_uint = 1u32 << 10;
 pub const FIX_4_HASH_SIZE: c_uint = HASH_2_SIZE.wrapping_add(HASH_3_SIZE);
+
+/// How many positions ahead the hash buckets are prefetched. The match finders
+/// read this many bytes past the ones they hash, so the buffer keeps
+/// `LZ_EXTRA_SIZE` initialized bytes after its data. Zero where stable Rust
+/// offers no way to prefetch.
+#[cfg(any(
+    target_arch = "x86_64",
+    all(target_arch = "x86", target_feature = "sse"),
+    target_arch = "aarch64"
+))]
+pub(crate) const LZ_PF_OFF: u32 = 4;
+#[cfg(not(any(
+    target_arch = "x86_64",
+    all(target_arch = "x86", target_feature = "sse"),
+    target_arch = "aarch64"
+)))]
+pub(crate) const LZ_PF_OFF: u32 = 0;
+
+/// Hints that `hash[index]` is read soon.
+///
+/// # Safety
+/// `index` must be inside of the table that `hash` points to.
+#[inline(always)]
+unsafe fn prefetch(hash: *const u32, index: u32) {
+    let bucket = hash.offset(index as isize);
+    #[cfg(target_arch = "x86_64")]
+    {
+        use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
+        _mm_prefetch::<_MM_HINT_T0>(bucket as *const i8);
+    }
+    #[cfg(all(target_arch = "x86", target_feature = "sse"))]
+    {
+        use core::arch::x86::{_MM_HINT_T0, _mm_prefetch};
+        _mm_prefetch::<_MM_HINT_T0>(bucket as *const i8);
+    }
+    // core::arch has no stable prefetch for AArch64 yet. Miri runs no asm.
+    #[cfg(all(target_arch = "aarch64", not(miri)))]
+    core::arch::asm!(
+        "prfm pldl1keep, [{bucket}]",
+        bucket = in(reg) bucket,
+        options(nostack, preserves_flags, readonly),
+    );
+    let _ = bucket;
+}
+
+// The two functions below prefetch the buckets that the match finder needs
+// `LZ_PF_OFF` positions later. The largest table matters the most, and the
+// smallest one is left out because prefetching it does not help. They must
+// follow the hash calculations of the match finders: a difference would only
+// show as lost speed.
+
+/// # Safety
+/// `cur` must be readable for `LZ_PF_OFF + 3` bytes.
+#[inline(always)]
+unsafe fn hash_3_prefetch(mf: *const lzma_mf, cur: *const u8) {
+    if LZ_PF_OFF == 0 {
+        return;
+    }
+    let cur = cur.offset(LZ_PF_OFF as isize);
+    let temp: u32 = lzma_crc32_table[0][*cur as usize] ^ *cur.offset(1) as u32;
+    let hash_value: u32 = (temp ^ (*cur.offset(2) as u32) << 8) & (*mf).hash_mask;
+    prefetch((*mf).hash, FIX_3_HASH_SIZE + hash_value);
+}
+
+/// # Safety
+/// `cur` must be readable for `LZ_PF_OFF + 4` bytes.
+#[inline(always)]
+unsafe fn hash_4_prefetch(hash: *const u32, hash_mask: u32, cur: *const u8) {
+    if LZ_PF_OFF == 0 {
+        return;
+    }
+    let cur = cur.offset(LZ_PF_OFF as isize);
+    let temp: u32 = lzma_crc32_table[0][*cur as usize] ^ *cur.offset(1) as u32;
+    let temp2: u32 = temp ^ (*cur.offset(2) as u32) << 8;
+    let hash_3_value: u32 = temp2 & HASH_3_MASK as u32;
+    let hash_value: u32 = (temp2 ^ lzma_crc32_table[0][*cur.offset(3) as usize] << 5) & hash_mask;
+    prefetch(hash, FIX_3_HASH_SIZE + hash_3_value);
+    prefetch(hash, FIX_4_HASH_SIZE + hash_value);
+}
 #[inline]
 pub unsafe fn lzma_mf_find(mf: *mut lzma_mf, count_ptr: *mut u32, matches: *mut lzma_match) -> u32 {
     lzma_mf_find_raw(mf, count_ptr, matches, (*mf).find)
@@ -144,6 +223,7 @@ pub(crate) unsafe fn lzma_mf_hc3_find(mf: *mut lzma_mf, matches: *mut lzma_match
     *(*mf)
         .hash
         .offset((FIX_3_HASH_SIZE as u32 + hash_value) as isize) = pos;
+    hash_3_prefetch(mf, cur);
     let mut len_best: u32 = 2;
     if delta2 < (*mf).cyclic_size && *cur.offset(-(delta2 as isize)) == *cur {
         len_best = lzma_memcmplen(cur.offset(-(delta2 as isize)), cur, len_best, len_limit);
@@ -190,6 +270,7 @@ pub(crate) unsafe fn lzma_mf_hc3_skip(mf: *mut lzma_mf, mut amount: u32) {
             *(*mf)
                 .hash
                 .offset((FIX_3_HASH_SIZE as u32 + hash_value) as isize) = pos;
+            hash_3_prefetch(mf, cur);
             *(*mf).son.offset((*mf).cyclic_pos as isize) = cur_match;
             move_pos(mf);
         }
@@ -230,6 +311,7 @@ pub(crate) unsafe fn lzma_mf_hc4_find(mf: *mut lzma_mf, matches: *mut lzma_match
     *hash.offset(hash_2_value as isize) = pos;
     *hash.offset(hash_3_index as isize) = pos;
     *hash.offset(hash_4_index as isize) = pos;
+    hash_4_prefetch(hash, (*mf).hash_mask, cur);
     let mut len_best: u32 = 1;
     if delta2 < (*mf).cyclic_size && *cur.offset(-(delta2 as isize)) == *cur {
         len_best = 2;
@@ -293,6 +375,7 @@ pub(crate) unsafe fn lzma_mf_hc4_skip(mf: *mut lzma_mf, mut amount: u32) {
             *hash.offset(hash_2_value as isize) = pos;
             *hash.offset(hash_3_index as isize) = pos;
             *hash.offset(hash_4_index as isize) = pos;
+            hash_4_prefetch(hash, (*mf).hash_mask, cur);
             *(*mf).son.offset((*mf).cyclic_pos as isize) = cur_match;
             move_pos(mf);
         }
@@ -499,6 +582,7 @@ pub(crate) unsafe fn lzma_mf_bt3_find(mf: *mut lzma_mf, matches: *mut lzma_match
     *(*mf)
         .hash
         .offset((FIX_3_HASH_SIZE as u32 + hash_value) as isize) = pos;
+    hash_3_prefetch(mf, cur);
     let mut len_best: u32 = 2;
     if delta2 < (*mf).cyclic_size && *cur.offset(-(delta2 as isize)) == *cur {
         len_best = lzma_memcmplen(cur, cur.offset(-(delta2 as isize)), len_best, len_limit);
@@ -556,6 +640,7 @@ pub(crate) unsafe fn lzma_mf_bt3_skip(mf: *mut lzma_mf, mut amount: u32) {
             *(*mf)
                 .hash
                 .offset((FIX_3_HASH_SIZE as u32 + hash_value) as isize) = pos;
+            hash_3_prefetch(mf, cur);
             bt_skip_func(
                 len_limit,
                 pos,
@@ -605,6 +690,7 @@ pub(crate) unsafe fn lzma_mf_bt4_find(mf: *mut lzma_mf, matches: *mut lzma_match
     *hash.offset(hash_2_value as isize) = pos;
     *hash.offset(hash_3_index as isize) = pos;
     *hash.offset(hash_4_index as isize) = pos;
+    hash_4_prefetch(hash, (*mf).hash_mask, cur);
     let mut len_best: u32 = 1;
     if delta2 < cyclic_size && *cur.offset(-(delta2 as isize)) == *cur {
         len_best = 2;
@@ -692,6 +778,7 @@ pub(crate) unsafe fn lzma_mf_bt4_skip(mf: *mut lzma_mf, mut amount: u32) {
         *hash.offset(hash_2_value as isize) = pos;
         *hash.offset(hash_3_index as isize) = pos;
         *hash.offset(hash_4_index as isize) = pos;
+        hash_4_prefetch(hash, (*mf).hash_mask, cur);
 
         bt_skip_func(
             len_limit,

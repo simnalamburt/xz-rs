@@ -121,16 +121,24 @@ unsafe fn auto_decoder_memconfig(
     new_memlimit: u64,
 ) -> lzma_ret {
     let mut ret: lzma_ret = LZMA_OK;
-    if let Some(next_ret) = coder.next.memconfig(memusage, old_memlimit, new_memlimit) {
+    // In SEQ_INIT, `next` is what an earlier use left allocated. Its limit may be
+    // another one, but a new limit below its memory usage is refused as well.
+    let mut next_old_memlimit: u64 = 0;
+    if let Some(next_ret) = coder.next.memconfig(
+        memusage,
+        ::core::ptr::addr_of_mut!(next_old_memlimit),
+        new_memlimit,
+    ) {
         ret = next_ret;
+        debug_assert!(coder.sequence == SEQ_INIT || next_old_memlimit == coder.memlimit);
     } else {
         *memusage = LZMA_MEMUSAGE_BASE;
-        *old_memlimit = coder.memlimit;
         ret = LZMA_OK;
         if new_memlimit != 0 && new_memlimit < *memusage {
             ret = LZMA_MEMLIMIT_ERROR;
         }
     }
+    *old_memlimit = coder.memlimit;
     if ret == LZMA_OK && new_memlimit != 0 {
         coder.memlimit = new_memlimit;
     }
@@ -170,6 +178,22 @@ unsafe fn auto_decoder_init(
         }
         (*next).set_coder(coder);
         (*coder).next = LZMA_NEXT_CODER_INIT;
+    }
+    // Do not keep what an earlier use left allocated if it is over the new limit.
+    let mut memusage: u64 = 0;
+    let mut old_memlimit: u64 = 0;
+    if let Some(ret) = (*coder).next.memconfig(
+        ::core::ptr::addr_of_mut!(memusage),
+        ::core::ptr::addr_of_mut!(old_memlimit),
+        0,
+    ) {
+        debug_assert!(ret == LZMA_OK);
+        if ret != LZMA_OK {
+            return LZMA_PROG_ERROR;
+        }
+        if memusage > memlimit {
+            lzma_next_end(::core::ptr::addr_of_mut!((*coder).next), allocator);
+        }
     }
     (*coder).memlimit = if 1 > memlimit { 1 } else { memlimit };
     (*coder).flags = flags;

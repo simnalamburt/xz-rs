@@ -142,7 +142,14 @@ pub(crate) unsafe fn lzma2_decode(
             }
             6 => {
                 let in_start: size_t = *in_pos;
-                let ret: lzma_ret = coder.lzma.code(dict, input, in_pos, in_size);
+                // The stream ends with an end marker (0x00), so at least one
+                // byte follows this chunk. Let the decoder read at most that
+                // byte past the end of the chunk: if it does, the input is
+                // corrupt. This keeps the decoder from turning the bytes of
+                // the next chunks into junk output.
+                let in_limit: size_t =
+                    *in_pos + core::cmp::min(in_size - *in_pos, coder.compressed_size + 1);
+                let ret: lzma_ret = coder.lzma.code(dict, input, in_pos, in_limit);
                 let in_used: size_t = (*in_pos).wrapping_sub(in_start);
                 if in_used > coder.compressed_size {
                     return LZMA_DATA_ERROR;

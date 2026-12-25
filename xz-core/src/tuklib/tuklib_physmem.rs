@@ -1,3 +1,7 @@
+/// Amount of physical memory in bytes, or zero when it is not known.
+///
+/// On Linux, a lower cgroup v2 `memory.max` is returned instead: reaching it
+/// triggers the OOM killer just like running out of real memory does.
 pub fn tuklib_physmem() -> u64 {
     #[cfg(target_os = "macos")]
     {
@@ -24,7 +28,11 @@ pub fn tuklib_physmem() -> u64 {
         let pages = unsafe { libc::sysconf(libc::_SC_PHYS_PAGES) };
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         if pages > 0 && page_size > 0 {
-            return (pages as u64).wrapping_mul(page_size as u64);
+            let physmem = (pages as u64).wrapping_mul(page_size as u64);
+            return match super::tuklib_cgroup::tuklib_cgroup_memory_max() {
+                Some(memory_max) => physmem.min(memory_max),
+                None => physmem,
+            };
         }
         0
     }

@@ -6,8 +6,14 @@ use core::ptr::NonNull;
 pub struct lzma_index_coder {
     pub sequence: index_decoder_seq,
     pub memlimit: u64,
+    /// Memory usage of `index` with all its Records, or a tiny value before their
+    /// number is known.
+    pub memused: u64,
     pub index: *mut lzma_index,
     pub index_ptr: *mut *mut lzma_index,
+    /// With a higher Number of Records the Index is corrupt: it would not fit in
+    /// the input. Tested before memory is allocated for them.
+    pub number_of_records_max: lzma_vli,
     pub count: lzma_vli,
     pub unpadded_size: lzma_vli,
     pub uncompressed_size: lzma_vli,
@@ -62,18 +68,26 @@ unsafe fn index_decode(
                         return goto_out(coder, input, in_start, in_pos, ret);
                     }
 
+                    if coder.count > coder.number_of_records_max {
+                        return LZMA_DATA_ERROR;
+                    }
+
                     coder.pos = 0;
                     coder.sequence = SEQ_MEMUSAGE;
                     continue;
                 }
 
                 SEQ_MEMUSAGE => {
-                    if lzma_index_memusage(1, coder.count) > coder.memlimit {
+                    coder.memused = lzma_index_memusage(1, coder.count);
+                    debug_assert!(coder.memused != UINT64_MAX);
+                    if coder.memused > coder.memlimit {
                         ret = LZMA_MEMLIMIT_ERROR;
                         return goto_out(coder, input, in_start, in_pos, ret);
                     }
 
-                    lzma_index_prealloc(c_mut(coder.index), coder.count);
+                    if !lzma_index_prealloc(c_mut(coder.index), coder.count) {
+                        return LZMA_MEM_ERROR;
+                    }
                     ret = LZMA_OK;
                     coder.sequence = if coder.count == 0 {
                         SEQ_PADDING_INIT
@@ -213,7 +227,8 @@ unsafe fn index_decoder_memconfig(
     old_memlimit: *mut u64,
     new_memlimit: u64,
 ) -> lzma_ret {
-    *memusage = lzma_index_memusage(1, coder.count);
+    // This doesn't include the decoder itself, only the resulting lzma_index.
+    *memusage = coder.memused;
     *old_memlimit = coder.memlimit;
     if new_memlimit != 0 {
         if new_memlimit < *memusage {
@@ -228,6 +243,7 @@ unsafe fn index_decoder_reset(
     allocator: *const lzma_allocator,
     i: NonNull<*mut lzma_index>,
     memlimit: u64,
+    input_size_max: u64,
 ) -> lzma_ret {
     (*coder).index_ptr = i.as_ptr();
     i.write(core::ptr::null_mut());
@@ -235,18 +251,24 @@ unsafe fn index_decoder_reset(
     if (*coder).index.is_null() {
         return LZMA_MEM_ERROR;
     }
+    // Each Record takes at least two bytes. The CRC32 and the rest take a few too,
+    // but the limit needn't be exact.
+    (*coder).number_of_records_max = input_size_max / 2;
     (*coder).sequence = SEQ_INDICATOR;
     (*coder).memlimit = if 1 > memlimit { 1 } else { memlimit };
-    (*coder).count = 0;
+    (*coder).memused = 1;
     (*coder).pos = 0;
     (*coder).crc32 = 0;
     LZMA_OK
 }
+/// `input_size_max` is the Backward Size when it is known, and otherwise
+/// `LZMA_BACKWARD_SIZE_MAX`.
 pub(crate) unsafe fn lzma_index_decoder_init(
     next: *mut lzma_next_coder,
     allocator: *const lzma_allocator,
     i: NonNull<*mut lzma_index>,
     memlimit: u64,
+    input_size_max: u64,
 ) -> lzma_ret {
     if core::mem::transmute::<
         Option<
@@ -254,6 +276,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
                 NonNull<*mut lzma_index>,
+                u64,
                 u64,
             ) -> lzma_ret,
         >,
@@ -264,6 +287,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
                 NonNull<*mut lzma_index>,
+                u64,
                 u64,
             ) -> lzma_ret,
     )) != (*next).init
@@ -277,6 +301,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
                 *const lzma_allocator,
                 NonNull<*mut lzma_index>,
                 u64,
+                u64,
             ) -> lzma_ret,
         >,
         uintptr_t,
@@ -286,6 +311,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
                 *mut lzma_next_coder,
                 *const lzma_allocator,
                 NonNull<*mut lzma_index>,
+                u64,
                 u64,
             ) -> lzma_ret,
     ));
@@ -300,7 +326,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
     } else if let Some(index) = NonNull::new((*coder).index) {
         lzma_index_end(index, allocator);
     }
-    index_decoder_reset(coder, allocator, i, memlimit)
+    index_decoder_reset(coder, allocator, i, memlimit, input_size_max)
 }
 impl NextCoder for lzma_index_coder {
     unsafe fn code(
@@ -352,6 +378,7 @@ pub unsafe fn lzma_index_decoder(
         crate::common::common::lzma_stream_allocator(strm),
         i,
         memlimit,
+        LZMA_BACKWARD_SIZE_MAX,
     );
     if ret__0 != LZMA_OK {
         lzma_end(strm);
@@ -375,8 +402,10 @@ pub unsafe fn lzma_index_buffer_decode(
     let mut coder: lzma_index_coder = lzma_index_coder {
         sequence: SEQ_INDICATOR,
         memlimit: 0,
+        memused: 0,
         index: core::ptr::null_mut(),
         index_ptr: core::ptr::null_mut(),
+        number_of_records_max: 0,
         count: 0,
         unpadded_size: 0,
         uncompressed_size: 0,
@@ -388,6 +417,7 @@ pub unsafe fn lzma_index_buffer_decode(
         allocator,
         NonNull::from(i),
         *memlimit,
+        ((input.len() - *in_pos) as u64).min(LZMA_BACKWARD_SIZE_MAX),
     );
     if ret_ != LZMA_OK {
         return ret_;
@@ -412,7 +442,7 @@ pub unsafe fn lzma_index_buffer_decode(
         if ret == LZMA_OK {
             ret = LZMA_DATA_ERROR;
         } else if ret == LZMA_MEMLIMIT_ERROR {
-            *memlimit = lzma_index_memusage(1, coder.count);
+            *memlimit = coder.memused;
         }
     }
     ret

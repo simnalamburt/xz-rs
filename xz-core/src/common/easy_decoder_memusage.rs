@@ -6,7 +6,7 @@ pub fn lzma_easy_decoder_memusage(preset: u32) -> u64 {
     // See lzma_easy_encoder for why this is zeroed.
     let mut opt_easy = unsafe { MaybeUninit::<lzma_options_easy>::zeroed().assume_init() };
     if lzma_easy_preset(&mut opt_easy, preset) {
-        return UINT32_MAX as u64;
+        return UINT64_MAX;
     }
     unsafe {
         lzma_raw_decoder_memusage(FilterChain::from_ptr(

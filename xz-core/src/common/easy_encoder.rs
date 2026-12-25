@@ -13,6 +13,11 @@ pub unsafe fn lzma_easy_encoder(
     // the preset never writes.
     let mut opt_easy = MaybeUninit::<lzma_options_easy>::zeroed().assume_init();
     if lzma_easy_preset(&mut opt_easy, preset) {
+        // The other functions that initialise a stream free the earlier coder and
+        // reset the totals when they fail too.
+        lzma_end(strm);
+        strm.total_in = 0;
+        strm.total_out = 0;
         return LZMA_OPTIONS_ERROR;
     }
     lzma_stream_encoder(

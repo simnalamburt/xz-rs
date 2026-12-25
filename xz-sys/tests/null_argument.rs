@@ -55,6 +55,10 @@ fn a_null_argument_ends_the_stream() {
         assert_rejected_and_ended("stream_encoder_mt", |s| {
             lzma_stream_encoder_mt(s, ptr::null())
         });
+        #[cfg(feature = "parallel")]
+        assert_rejected_and_ended("stream_decoder_mt", |s| {
+            lzma_stream_decoder_mt(s, ptr::null())
+        });
     }
 }
 
