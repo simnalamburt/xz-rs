@@ -483,7 +483,12 @@ pub unsafe fn lzma_index_stream_flags(
         return ret;
     }
     let s: *mut index_stream = i.streams.rightmost as *mut index_stream;
-    (*s).stream_flags = *stream_flags;
+    // Not an assignment: the decoders do not initialize the reserved fields.
+    core::ptr::copy_nonoverlapping(
+        stream_flags,
+        ::core::ptr::addr_of_mut!((*s).stream_flags),
+        1,
+    );
     LZMA_OK
 }
 pub unsafe fn lzma_index_stream_padding(i: &mut lzma_index, stream_padding: lzma_vli) -> lzma_ret {
@@ -741,7 +746,12 @@ unsafe fn index_dup_stream(
     }
     (*dest).record_count = (*src).record_count;
     (*dest).index_list_size = (*src).index_list_size;
-    (*dest).stream_flags = (*src).stream_flags;
+    // Not an assignment: only the version is initialized before lzma_index_stream_flags.
+    core::ptr::copy_nonoverlapping(
+        ::core::ptr::addr_of!((*src).stream_flags),
+        ::core::ptr::addr_of_mut!((*dest).stream_flags),
+        1,
+    );
     (*dest).stream_padding = (*src).stream_padding;
     if (*src).groups.leftmost.is_null() {
         return dest;

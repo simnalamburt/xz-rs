@@ -1893,8 +1893,10 @@ fn test_lzma_index_buffer_encode() {
 #[test]
 fn test_lzma_index_buffer_decode() {
     unsafe {
-        let (decode_test_index, decode_buffer) = generate_index_decode_buffer();
+        let (decode_test_index, mut decode_buffer) = generate_index_decode_buffer();
         let decode_buffer_size = decode_buffer.len();
+        // The last but one decode gets this much more than the Index.
+        decode_buffer.resize(decode_buffer_size + 16, 0);
         assert!(decode_buffer_size != 0);
 
         // Simple test since test_lzma_index_decoder() covers most of the
@@ -2039,8 +2041,8 @@ fn test_lzma_index_buffer_decode() {
 
         lzma_index_end(idx, ptr::null());
 
-        // Test too much input. This won't read past
-        // the end of the allocated array (decode_buffer_size bytes).
+        // Test too much input. In test_index.c the buffer ends with the Index, which
+        // the slice that xz-sys makes of it does not allow.
         in_pos = 0;
         assert_eq!(
             lzma_index_buffer_decode(

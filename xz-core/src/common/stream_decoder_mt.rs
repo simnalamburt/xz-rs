@@ -768,7 +768,12 @@ unsafe fn stream_decode_mt_thread_init(
         return Some(ret);
     }
     (*(*coder).thr).mem_filters = (*coder).mem_next_filters;
-    (*(*coder).thr).block_options = *(*coder).block_options;
+    // Not an assignment: raw_check and the reserved fields are not initialized.
+    core::ptr::copy_nonoverlapping(
+        (*coder).block_options,
+        ::core::ptr::addr_of_mut!((*(*coder).thr).block_options),
+        1,
+    );
     (*(*coder).thr).block_options.filters =
         ::core::ptr::addr_of_mut!((*coder).filters) as *mut lzma_filter;
     ret = lzma_block_decoder_init(

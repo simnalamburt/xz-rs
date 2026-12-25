@@ -312,7 +312,12 @@ unsafe fn file_info_decode(
                 }
                 coder.file_target_pos -= seek_amount;
                 if coder.file_target_pos == 0 {
-                    coder.header_flags = coder.first_header_flags;
+                    // Not an assignment: the reserved fields are not initialized.
+                    core::ptr::copy_nonoverlapping(
+                        ::core::ptr::addr_of!(coder.first_header_flags),
+                        ::core::ptr::addr_of_mut!(coder.header_flags),
+                        1,
+                    );
                     coder.sequence = SEQ_HEADER_COMPARE;
                     continue;
                 }
