@@ -6,7 +6,7 @@ pub fn lzma_outq_memusage(buf_size_max: u64, threads: u32) -> u64 {
     }
     (2u32 * threads) as u64 * lzma_outq_outbuf_memusage(buf_size_max)
 }
-unsafe fn move_head_to_cache(outq: *mut lzma_outq, allocator: *const lzma_allocator) {
+unsafe fn move_head_to_cache(outq: *mut lzma_outq, allocator: Allocator<'_>) {
     let buf: *mut lzma_outbuf = (*outq).head;
     (*outq).head = (*buf).next;
     if (*outq).head.is_null() {
@@ -20,7 +20,7 @@ unsafe fn move_head_to_cache(outq: *mut lzma_outq, allocator: *const lzma_alloca
     (*outq).bufs_in_use -= 1;
     (*outq).mem_in_use -= lzma_outq_outbuf_memusage((*buf).allocated as u64);
 }
-unsafe fn free_one_cached_buffer(outq: *mut lzma_outq, allocator: *const lzma_allocator) {
+unsafe fn free_one_cached_buffer(outq: *mut lzma_outq, allocator: Allocator<'_>) {
     let buf: *mut lzma_outbuf = (*outq).cache;
     (*outq).cache = (*buf).next;
     (*outq).bufs_allocated -= 1;
@@ -31,14 +31,14 @@ unsafe fn free_one_cached_buffer(outq: *mut lzma_outq, allocator: *const lzma_al
         allocator,
     );
 }
-pub unsafe fn lzma_outq_clear_cache(outq: *mut lzma_outq, allocator: *const lzma_allocator) {
+pub unsafe fn lzma_outq_clear_cache(outq: *mut lzma_outq, allocator: Allocator<'_>) {
     while !(*outq).cache.is_null() {
         free_one_cached_buffer(outq, allocator);
     }
 }
 pub unsafe fn lzma_outq_clear_cache2(
     outq: *mut lzma_outq,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     keep_size: size_t,
 ) {
     if (*outq).cache.is_null() {
@@ -53,7 +53,7 @@ pub unsafe fn lzma_outq_clear_cache2(
 }
 pub unsafe fn lzma_outq_init(
     outq: *mut lzma_outq,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     threads: u32,
 ) -> lzma_ret {
     if threads > LZMA_THREADS_MAX {
@@ -70,7 +70,7 @@ pub unsafe fn lzma_outq_init(
     (*outq).read_pos = 0;
     LZMA_OK
 }
-pub unsafe fn lzma_outq_end(outq: *mut lzma_outq, allocator: *const lzma_allocator) {
+pub unsafe fn lzma_outq_end(outq: *mut lzma_outq, allocator: Allocator<'_>) {
     while !(*outq).head.is_null() {
         move_head_to_cache(outq, allocator);
     }
@@ -78,7 +78,7 @@ pub unsafe fn lzma_outq_end(outq: *mut lzma_outq, allocator: *const lzma_allocat
 }
 pub unsafe fn lzma_outq_prealloc_buf(
     outq: *mut lzma_outq,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     size: size_t,
 ) -> lzma_ret {
     if !(*outq).cache.is_null() && (*(*outq).cache).allocated == size {
@@ -129,7 +129,7 @@ pub unsafe fn lzma_outq_is_readable(outq: *const lzma_outq) -> bool {
 }
 pub unsafe fn lzma_outq_read(
     outq: *mut lzma_outq,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     out: *mut u8,
     out_pos: *mut size_t,
     out_size: size_t,

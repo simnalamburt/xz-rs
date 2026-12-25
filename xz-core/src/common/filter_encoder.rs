@@ -32,11 +32,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_LZMA1,
         init: Some(
             lzma_lzma_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: Some(lzma_lzma_encoder_memusage as unsafe fn(*const c_void) -> u64),
         block_size: None,
@@ -48,11 +44,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_LZMA1EXT,
         init: Some(
             lzma_lzma_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: Some(lzma_lzma_encoder_memusage as unsafe fn(*const c_void) -> u64),
         block_size: None,
@@ -64,11 +56,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_LZMA2,
         init: Some(
             lzma_lzma2_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: Some(lzma_lzma2_encoder_memusage as unsafe fn(*const c_void) -> u64),
         block_size: Some(lzma_lzma2_block_size as unsafe fn(*const c_void) -> u64),
@@ -82,11 +70,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_X86,
         init: Some(
             lzma_simple_x86_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         block_size: None,
@@ -102,11 +86,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_POWERPC,
         init: Some(
             lzma_simple_powerpc_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         block_size: None,
@@ -122,11 +102,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_IA64,
         init: Some(
             lzma_simple_ia64_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         block_size: None,
@@ -142,11 +118,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_ARM,
         init: Some(
             lzma_simple_arm_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         block_size: None,
@@ -162,11 +134,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_ARMTHUMB,
         init: Some(
             lzma_simple_armthumb_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         block_size: None,
@@ -182,11 +150,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_ARM64,
         init: Some(
             lzma_simple_arm64_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         block_size: None,
@@ -202,11 +166,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_SPARC,
         init: Some(
             lzma_simple_sparc_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         block_size: None,
@@ -222,11 +182,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_RISCV,
         init: Some(
             lzma_simple_riscv_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         block_size: None,
@@ -242,11 +198,7 @@ static encoders: [lzma_filter_encoder; 12] = [
         id: LZMA_FILTER_DELTA,
         init: Some(
             lzma_delta_encoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: Some(lzma_delta_coder_memusage as unsafe fn(*const c_void) -> u64),
         block_size: None,
@@ -322,7 +274,7 @@ pub unsafe fn lzma_filters_update(strm: &mut lzma_stream, filters: FilterChain<'
 }
 pub unsafe fn lzma_raw_encoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: FilterChain<'_>,
 ) -> lzma_ret {
     lzma_raw_coder_init(

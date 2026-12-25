@@ -2,7 +2,7 @@ use crate::common::filter_chain::{CoderChain, FilterChain};
 use core::ptr::NonNull;
 
 use crate::types::{
-    LZMA_PROG_ERROR, LZMA_VLI_UNKNOWN, c_uint, c_void, lzma_action, lzma_allocator, lzma_check,
+    Allocator, LZMA_PROG_ERROR, LZMA_VLI_UNKNOWN, c_uint, c_void, lzma_action, lzma_check,
     lzma_ret, lzma_vli, size_t, uintptr_t,
 };
 
@@ -25,7 +25,7 @@ use crate::types::{
 pub trait NextCoder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -36,7 +36,7 @@ pub trait NextCoder {
     ) -> lzma_ret;
     /// Releases what the state owns, but not the state. The default is for a
     /// state that owns nothing.
-    unsafe fn end(&mut self, _allocator: *const lzma_allocator) {}
+    unsafe fn end(&mut self, _allocator: Allocator<'_>) {}
     /// `(progress_in, progress_out)`, or `None` to report the stream's totals.
     unsafe fn get_progress(&mut self) -> Option<(u64, u64)> {
         None
@@ -59,7 +59,7 @@ pub trait NextCoder {
     }
     unsafe fn update(
         &mut self,
-        _allocator: *const lzma_allocator,
+        _allocator: Allocator<'_>,
         _filters: FilterChain<'_>,
         _reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {
@@ -115,7 +115,7 @@ impl lzma_next_coder_s {
     /// NULL pointer otherwise.
     pub unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -151,7 +151,7 @@ impl lzma_next_coder_s {
     }
     pub unsafe fn update(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         filters: FilterChain<'_>,
         reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {
@@ -173,7 +173,7 @@ impl lzma_next_coder_s {
 }
 
 pub type lzma_init_function =
-    Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, CoderChain<'_>) -> lzma_ret>;
+    Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret>;
 
 #[derive(Copy, Clone)]
 #[repr(C)]

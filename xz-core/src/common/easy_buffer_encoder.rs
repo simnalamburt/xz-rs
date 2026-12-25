@@ -9,7 +9,7 @@ use core::ptr::NonNull;
 pub unsafe fn lzma_easy_buffer_encode(
     preset: u32,
     check: lzma_check,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: &[u8],
     out: OutBuf<'_>,
     out_pos: &mut size_t,

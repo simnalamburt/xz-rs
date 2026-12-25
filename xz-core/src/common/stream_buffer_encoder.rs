@@ -22,7 +22,7 @@ pub fn lzma_stream_buffer_bound(uncompressed_size: size_t) -> size_t {
 pub unsafe fn lzma_stream_buffer_encode(
     filters: FilterChain<'_>,
     check: lzma_check,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: &[u8],
     out: OutBuf<'_>,
     out_pos_ptr: &mut size_t,

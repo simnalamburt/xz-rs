@@ -1,21 +1,14 @@
 use crate::types::*;
 
-use super::c::{c_alloc_bytes, c_alloc_zeroed_bytes, c_allocator_ptr, c_free_ptr};
+use super::c::{c_alloc_bytes, c_alloc_zeroed_bytes, c_free_ptr};
 use crate::raw_alloc::{RUST_ALLOC_ALIGN, alloc_impl, free_ptr};
 
 fn c_size(size: size_t) -> size_t {
     if size == 0 { 1 } else { size }
 }
 
-pub fn allocator_or_c(allocator: *const lzma_allocator) -> *const lzma_allocator {
-    if allocator.is_null() {
-        c_allocator_ptr()
-    } else {
-        allocator
-    }
-}
-
-pub unsafe fn lzma_alloc(size: size_t, allocator: *const lzma_allocator) -> *mut c_void {
+pub unsafe fn lzma_alloc(size: size_t, allocator: Allocator<'_>) -> *mut c_void {
+    let allocator = allocator.as_ptr();
     let size = c_size(size);
     if !allocator.is_null()
         && let Some(alloc) = unsafe { (*allocator).alloc }
@@ -25,7 +18,8 @@ pub unsafe fn lzma_alloc(size: size_t, allocator: *const lzma_allocator) -> *mut
     unsafe { c_alloc_bytes(size) }
 }
 
-pub unsafe fn lzma_alloc_zero(size: size_t, allocator: *const lzma_allocator) -> *mut c_void {
+pub unsafe fn lzma_alloc_zero(size: size_t, allocator: Allocator<'_>) -> *mut c_void {
+    let allocator = allocator.as_ptr();
     let size = c_size(size);
     if !allocator.is_null()
         && let Some(alloc) = unsafe { (*allocator).alloc }
@@ -39,7 +33,8 @@ pub unsafe fn lzma_alloc_zero(size: size_t, allocator: *const lzma_allocator) ->
     unsafe { c_alloc_zeroed_bytes(size) }
 }
 
-pub unsafe fn lzma_free(ptr: *mut c_void, allocator: *const lzma_allocator) {
+pub unsafe fn lzma_free(ptr: *mut c_void, allocator: Allocator<'_>) {
+    let allocator = allocator.as_ptr();
     if !allocator.is_null()
         && let Some(free) = unsafe { (*allocator).free }
     {
@@ -49,10 +44,8 @@ pub unsafe fn lzma_free(ptr: *mut c_void, allocator: *const lzma_allocator) {
     unsafe { c_free_ptr(ptr) };
 }
 
-pub(crate) unsafe fn internal_alloc_bytes(
-    size: size_t,
-    allocator: *const lzma_allocator,
-) -> *mut c_void {
+pub(crate) unsafe fn internal_alloc_bytes(size: size_t, allocator: Allocator<'_>) -> *mut c_void {
+    let allocator = allocator.as_ptr();
     let size = c_size(size);
     if !allocator.is_null() {
         if let Some(alloc) = unsafe { (*allocator).alloc } {
@@ -65,15 +58,16 @@ pub(crate) unsafe fn internal_alloc_bytes(
 
 pub(crate) unsafe fn internal_alloc_untyped_bytes(
     size: size_t,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> *mut c_void {
     unsafe { internal_alloc_bytes(size, allocator) }
 }
 
 pub(crate) unsafe fn internal_alloc_zeroed_bytes(
     size: size_t,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> *mut c_void {
+    let allocator = allocator.as_ptr();
     let size = c_size(size);
     if !allocator.is_null() {
         if let Some(alloc) = unsafe { (*allocator).alloc } {
@@ -88,7 +82,8 @@ pub(crate) unsafe fn internal_alloc_zeroed_bytes(
     alloc_impl(size as usize, RUST_ALLOC_ALIGN, true)
 }
 
-pub(crate) unsafe fn internal_alloc_object<T>(allocator: *const lzma_allocator) -> *mut T {
+pub(crate) unsafe fn internal_alloc_object<T>(allocator: Allocator<'_>) -> *mut T {
+    let allocator = allocator.as_ptr();
     if !allocator.is_null() {
         let size = c_size(core::mem::size_of::<T>() as size_t);
         if let Some(alloc) = unsafe { (*allocator).alloc } {
@@ -99,10 +94,8 @@ pub(crate) unsafe fn internal_alloc_object<T>(allocator: *const lzma_allocator) 
     alloc_impl(core::mem::size_of::<T>(), core::mem::align_of::<T>(), false) as *mut T
 }
 
-pub(crate) unsafe fn internal_alloc_array<T>(
-    count: size_t,
-    allocator: *const lzma_allocator,
-) -> *mut T {
+pub(crate) unsafe fn internal_alloc_array<T>(count: size_t, allocator: Allocator<'_>) -> *mut T {
+    let allocator = allocator.as_ptr();
     let Some(size) = (count as usize).checked_mul(core::mem::size_of::<T>()) else {
         return core::ptr::null_mut();
     };
@@ -118,8 +111,9 @@ pub(crate) unsafe fn internal_alloc_array<T>(
 
 pub(crate) unsafe fn internal_alloc_zeroed_array<T>(
     count: size_t,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> *mut T {
+    let allocator = allocator.as_ptr();
     let Some(size) = (count as usize).checked_mul(core::mem::size_of::<T>()) else {
         return core::ptr::null_mut();
     };
@@ -140,8 +134,9 @@ pub(crate) unsafe fn internal_alloc_zeroed_array<T>(
 pub(crate) unsafe fn internal_free_bytes(
     ptr: *mut c_void,
     _size: size_t,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) {
+    let allocator = allocator.as_ptr();
     if !allocator.is_null()
         && let Some(free) = unsafe { (*allocator).free }
     {
@@ -155,36 +150,30 @@ pub(crate) unsafe fn internal_free_bytes(
     unsafe { free_ptr(ptr) };
 }
 
-pub(crate) unsafe fn internal_free_untyped(ptr: *mut c_void, allocator: *const lzma_allocator) {
+pub(crate) unsafe fn internal_free_untyped(ptr: *mut c_void, allocator: Allocator<'_>) {
     unsafe { internal_free_bytes(ptr, 0, allocator) };
 }
 
-pub(crate) unsafe fn internal_free_untyped_bytes(
-    ptr: *mut c_void,
-    allocator: *const lzma_allocator,
-) {
+pub(crate) unsafe fn internal_free_untyped_bytes(ptr: *mut c_void, allocator: Allocator<'_>) {
     unsafe { internal_free_bytes(ptr, 0, allocator) };
 }
 
-pub(crate) unsafe fn internal_free<T>(ptr: *mut T, allocator: *const lzma_allocator) {
+pub(crate) unsafe fn internal_free<T>(ptr: *mut T, allocator: Allocator<'_>) {
     unsafe { internal_free_bytes(ptr.cast(), 0, allocator) };
 }
 
-pub(crate) unsafe fn internal_free_dyn<T: ?Sized>(ptr: *mut T, allocator: *const lzma_allocator) {
+pub(crate) unsafe fn internal_free_dyn<T: ?Sized>(ptr: *mut T, allocator: Allocator<'_>) {
     unsafe { internal_free_bytes(ptr.cast(), 0, allocator) };
 }
 
-pub(crate) unsafe fn internal_free_array<T>(
-    ptr: *mut T,
-    _count: size_t,
-    allocator: *const lzma_allocator,
-) {
+pub(crate) unsafe fn internal_free_array<T>(ptr: *mut T, _count: size_t, allocator: Allocator<'_>) {
     unsafe { internal_free_bytes(ptr.cast(), 0, allocator) };
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::ptr::NonNull;
     use core::sync::atomic::{AtomicUsize, Ordering};
 
     static FREE_COUNT: AtomicUsize = AtomicUsize::new(0);
@@ -209,10 +198,11 @@ mod tests {
                 free: None,
                 opaque: core::ptr::null_mut(),
             };
+            let allocator = Allocator::from_ptr(NonNull::from(&allocator));
 
-            let ptr = internal_alloc_object::<u64>(&allocator);
+            let ptr = internal_alloc_object::<u64>(allocator);
             assert!(!ptr.is_null());
-            internal_free(ptr, &allocator);
+            internal_free(ptr, allocator);
         }
     }
 
@@ -225,10 +215,11 @@ mod tests {
                 free: Some(counted_c_free),
                 opaque: core::ptr::null_mut(),
             };
+            let allocator = Allocator::from_ptr(NonNull::from(&allocator));
 
-            let ptr = internal_alloc_bytes(16, &allocator);
+            let ptr = internal_alloc_bytes(16, allocator);
             assert!(!ptr.is_null());
-            internal_free_bytes(ptr, 16, &allocator);
+            internal_free_bytes(ptr, 16, allocator);
             assert_eq!(FREE_COUNT.load(Ordering::Relaxed), 1);
         }
     }

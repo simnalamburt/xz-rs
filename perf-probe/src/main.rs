@@ -24,7 +24,7 @@ use liblzma_sys::{
     lzma_stream_flags as BackendStreamFlags, lzma_stream_footer_decode,
 };
 #[cfg(feature = "xz-core-custom-allocator")]
-use xz_core::alloc::{c_allocator, rust_allocator};
+use xz_core::alloc::{Allocator, c_allocator, rust_allocator};
 #[cfg(feature = "xz-core")]
 use xz_core::common::stream_buffer_encoder::lzma_stream_buffer_bound;
 #[cfg(feature = "xz-core")]
@@ -46,6 +46,14 @@ const BACKEND_NAME: &str = "xz-core";
 const BACKEND_NAME: &str = "liblzma-sys";
 #[cfg(feature = "xz-sys")]
 const BACKEND_NAME: &str = "xz-sys";
+
+/// What this passes for the default allocator.
+#[cfg(feature = "xz-core")]
+const DEFAULT_ALLOCATOR: xz_core::alloc::Allocator<'static> = xz_core::alloc::Allocator::GLOBAL;
+#[cfg(feature = "liblzma-sys")]
+const DEFAULT_ALLOCATOR: *const liblzma_sys::lzma_allocator = ptr::null();
+#[cfg(feature = "xz-sys")]
+const DEFAULT_ALLOCATOR: *const xz_sys::lzma_allocator = ptr::null();
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Workload {
@@ -549,29 +557,29 @@ unsafe fn backend_encode(input: &[u8], preset: u32, allocator: AllocatorPolicy) 
     #[cfg(feature = "xz-core-custom-allocator")]
     let allocator_storage;
     #[cfg(feature = "xz-core-custom-allocator")]
-    let allocator_ptr = match allocator {
-        AllocatorPolicy::Default => ptr::null(),
+    let allocator_arg = match allocator {
+        AllocatorPolicy::Default => DEFAULT_ALLOCATOR,
         AllocatorPolicy::Rust => {
             allocator_storage = rust_allocator();
-            &allocator_storage
+            unsafe { Allocator::from_ptr(ptr::NonNull::from(&allocator_storage)) }
         }
         AllocatorPolicy::C => {
             allocator_storage = c_allocator();
-            &allocator_storage
+            unsafe { Allocator::from_ptr(ptr::NonNull::from(&allocator_storage)) }
         }
     };
 
     #[cfg(not(feature = "xz-core-custom-allocator"))]
-    let allocator_ptr = {
+    let allocator_arg = {
         debug_assert_eq!(allocator, AllocatorPolicy::Default);
-        ptr::null()
+        DEFAULT_ALLOCATOR
     };
 
     let ret = unsafe {
         lzma_easy_buffer_encode(
             preset,
             LZMA_CHECK_CRC64,
-            allocator_ptr,
+            allocator_arg,
             input.as_ptr(),
             input.len(),
             out.as_mut_ptr(),
@@ -593,7 +601,7 @@ unsafe fn backend_decode(compressed: &[u8], out_size: usize) -> Vec<u8> {
         lzma_stream_buffer_decode(
             &mut memlimit,
             0,
-            ptr::null(),
+            DEFAULT_ALLOCATOR,
             compressed.as_ptr(),
             &mut in_pos,
             compressed.len(),
@@ -635,7 +643,7 @@ unsafe fn lzma_crc64(buf: *const u8, size: usize, crc: u64) -> u64 {
 unsafe fn lzma_easy_buffer_encode(
     preset: u32,
     check: xz_core::types::lzma_check,
-    allocator: *const xz_core::types::lzma_allocator,
+    allocator: xz_core::alloc::Allocator<'_>,
     input: *const u8,
     in_size: usize,
     out: *mut u8,
@@ -660,7 +668,7 @@ unsafe fn lzma_easy_buffer_encode(
 unsafe fn lzma_stream_buffer_decode(
     memlimit: &mut u64,
     flags: u32,
-    allocator: *const xz_core::types::lzma_allocator,
+    allocator: xz_core::alloc::Allocator<'_>,
     input: *const u8,
     in_pos: &mut usize,
     in_size: usize,
@@ -687,7 +695,7 @@ unsafe fn lzma_stream_buffer_decode(
 unsafe fn lzma_index_buffer_decode(
     i: *mut *mut BackendIndex,
     memlimit: &mut u64,
-    allocator: *const xz_core::types::lzma_allocator,
+    allocator: xz_core::alloc::Allocator<'_>,
     input: *const u8,
     in_pos: &mut usize,
     in_size: usize,
@@ -708,7 +716,7 @@ unsafe fn lzma_index_buffer_decode(
 /// xz-core takes a non-null pointer to the Index it frees; the other two
 /// backends take a nullable one.
 #[cfg(feature = "xz-core")]
-unsafe fn lzma_index_end(i: *mut BackendIndex, allocator: *const xz_core::types::lzma_allocator) {
+unsafe fn lzma_index_end(i: *mut BackendIndex, allocator: xz_core::alloc::Allocator<'_>) {
     unsafe {
         xz_core::common::index::lzma_index_end(
             ptr::NonNull::new(i).expect("index_buffer_decode returned no Index"),
@@ -764,7 +772,7 @@ unsafe fn backend_uncompressed_size(compressed: &[u8]) -> u64 {
         lzma_index_buffer_decode(
             index.as_mut_ptr(),
             &mut memlimit,
-            ptr::null(),
+            DEFAULT_ALLOCATOR,
             index_bytes.as_ptr(),
             &mut index_pos,
             index_bytes.len(),
@@ -776,6 +784,6 @@ unsafe fn backend_uncompressed_size(compressed: &[u8]) -> u64 {
     );
     let index = unsafe { index.assume_init() };
     let size = unsafe { lzma_index_uncompressed_size(index) };
-    unsafe { lzma_index_end(index, ptr::null()) };
+    unsafe { lzma_index_end(index, DEFAULT_ALLOCATOR) };
     size
 }

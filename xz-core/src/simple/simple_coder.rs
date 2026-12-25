@@ -3,7 +3,7 @@ use crate::types::*;
 
 unsafe fn copy_or_code(
     coder: *mut lzma_simple_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -42,7 +42,7 @@ unsafe fn call_filter(coder: *mut lzma_simple_coder, buffer: &mut [u8]) -> size_
 }
 unsafe fn simple_code(
     coder: &mut lzma_simple_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -156,14 +156,14 @@ unsafe fn simple_code(
     }
     LZMA_OK
 }
-unsafe fn simple_coder_end(coder: &mut lzma_simple_coder, allocator: *const lzma_allocator) {
+unsafe fn simple_coder_end(coder: &mut lzma_simple_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
     crate::alloc::internal_free_untyped_bytes(coder.simple, allocator);
     crate::alloc::internal_free_array(coder.buffer, coder.allocated, allocator);
 }
 unsafe fn simple_coder_update(
     coder: &mut lzma_simple_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     _filters_null: FilterChain<'_>,
     reversed_filters: FilterChain<'_>,
 ) -> lzma_ret {
@@ -175,7 +175,7 @@ unsafe fn simple_coder_update(
 }
 pub(crate) unsafe fn lzma_simple_coder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
     filter: lzma_simple_filter_function,
     simple_size: size_t,
@@ -231,7 +231,7 @@ pub(crate) unsafe fn lzma_simple_coder_init(
 impl NextCoder for lzma_simple_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -244,7 +244,7 @@ impl NextCoder for lzma_simple_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         simple_coder_end(self, allocator)
     }
     fn can_update(&self) -> bool {
@@ -252,7 +252,7 @@ impl NextCoder for lzma_simple_coder {
     }
     unsafe fn update(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         filters: FilterChain<'_>,
         reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {

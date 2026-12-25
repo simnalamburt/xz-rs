@@ -32,7 +32,7 @@ pub const SEQ_BLOCK_HEADER: stream_decoder_seq = 1;
 pub const SEQ_STREAM_HEADER: stream_decoder_seq = 0;
 unsafe fn stream_decoder_reset(
     coder: *mut lzma_stream_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> lzma_ret {
     (*coder).index_hash = lzma_index_hash_init((*coder).index_hash, allocator);
     if (*coder).index_hash.is_null() {
@@ -44,7 +44,7 @@ unsafe fn stream_decoder_reset(
 }
 unsafe fn stream_decode(
     coder: &mut lzma_stream_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -272,7 +272,7 @@ unsafe fn stream_decode(
         }
     }
 }
-unsafe fn stream_decoder_end(coder: &mut lzma_stream_coder, allocator: *const lzma_allocator) {
+unsafe fn stream_decoder_end(coder: &mut lzma_stream_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.block_decoder), allocator);
     if let Some(index_hash) = NonNull::new(coder.index_hash) {
         lzma_index_hash_end(index_hash, allocator);
@@ -300,26 +300,26 @@ unsafe fn stream_decoder_memconfig(
 }
 pub(crate) unsafe fn lzma_stream_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     memlimit: u64,
     flags: u32,
 ) -> lzma_ret {
     if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u32) -> lzma_ret>,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret>,
         uintptr_t,
     >(Some(
         lzma_stream_decoder_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u32) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret,
     )) != (*next).init
     {
         lzma_next_end(next, allocator);
     }
     (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u32) -> lzma_ret>,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret>,
         uintptr_t,
     >(Some(
         lzma_stream_decoder_init
-            as unsafe fn(*mut lzma_next_coder, *const lzma_allocator, u64, u32) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret,
     ));
     if flags & !(LZMA_SUPPORTED_FLAGS as u32) != 0 {
         return LZMA_OPTIONS_ERROR;
@@ -359,7 +359,7 @@ pub(crate) unsafe fn lzma_stream_decoder_init(
 impl NextCoder for lzma_stream_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -372,7 +372,7 @@ impl NextCoder for lzma_stream_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         stream_decoder_end(self, allocator)
     }
     unsafe fn get_check(&self) -> Option<lzma_check> {

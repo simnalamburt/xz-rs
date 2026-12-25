@@ -1,6 +1,8 @@
 use crate::common::filter_chain::FilterChain;
 use crate::common::filter_common::{lzma_filter_options_free, lzma_validate_chain};
 use crate::types::*;
+use core::ffi::CStr;
+use core::mem::MaybeUninit;
 use core::ptr::NonNull;
 #[derive(Copy, Clone)]
 #[repr(C)]
@@ -79,7 +81,7 @@ pub const LZMA_PB_MIN: u32 = 0;
 pub const LZMA_PRESET_DEFAULT: c_uint = 6;
 pub const STR_ALLOC_SIZE: u32 = 800;
 #[cfg(feature = "custom_allocator")]
-unsafe fn str_init(str: *mut lzma_str, allocator: *const lzma_allocator) -> lzma_ret {
+unsafe fn str_init(str: *mut lzma_str, allocator: Allocator<'_>) -> lzma_ret {
     (*str).buf = lzma_alloc(STR_ALLOC_SIZE as size_t, allocator) as *mut c_char;
     if (*str).buf.is_null() {
         return LZMA_MEM_ERROR;
@@ -88,7 +90,7 @@ unsafe fn str_init(str: *mut lzma_str, allocator: *const lzma_allocator) -> lzma
     LZMA_OK
 }
 #[cfg(feature = "custom_allocator")]
-unsafe fn str_free(str: *mut lzma_str, allocator: *const lzma_allocator) {
+unsafe fn str_free(str: *mut lzma_str, allocator: Allocator<'_>) {
     lzma_free((*str).buf as *mut c_void, allocator);
 }
 unsafe fn str_is_full(str: *const lzma_str) -> bool {
@@ -98,7 +100,7 @@ unsafe fn str_is_full(str: *const lzma_str) -> bool {
 unsafe fn str_finish(
     dest: *mut *mut c_char,
     str: *mut lzma_str,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> lzma_ret {
     if str_is_full(str) {
         lzma_free((*str).buf as *mut c_void, allocator);
@@ -728,7 +730,7 @@ unsafe fn parse_filter(
     str: *mut *const c_char,
     str_end: *const c_char,
     filter: *mut lzma_filter,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     only_xz: bool,
 ) -> *const c_char {
     let mut name_end: *const c_char = str_end;
@@ -795,7 +797,7 @@ unsafe fn str_to_filters(
     str: *mut *const c_char,
     filters: *mut lzma_filter,
     flags: u32,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> *const c_char {
     let mut errmsg: *const c_char = core::ptr::null();
     while **str as u8 == b' ' {
@@ -931,35 +933,50 @@ unsafe fn str_to_filters(
     }
     errmsg
 }
+/// Returns an error message, or `None` once `filters` holds the chain. The message is
+/// about the byte at `error_pos`. After an error `filters` is as it was.
+///
+/// This is inlined for the wrapper in xz-sys, which has no use for the lengths of the
+/// two strings, so that they are not counted there.
+///
+/// # Safety
+/// `allocator` must be NULL or valid.
+#[inline(always)]
 pub unsafe fn lzma_str_to_filters(
-    str: *const c_char,
-    error_pos: *mut c_int,
-    filters: *mut lzma_filter,
+    str: &CStr,
+    mut error_pos: Option<&mut c_int>,
+    filters: &mut [MaybeUninit<lzma_filter>; LZMA_FILTERS_MAX as usize + 1],
     flags: u32,
-    allocator: *const lzma_allocator,
-) -> *const c_char {
-    if !error_pos.is_null() {
+    allocator: Allocator<'_>,
+) -> Option<&'static CStr> {
+    if let Some(error_pos) = error_pos.as_deref_mut() {
         *error_pos = 0;
-    }
-    if str.is_null() || filters.is_null() {
-        return crate::c_str!("Unexpected NULL pointer argument(s) to lzma_str_to_filters()");
     }
     let supported_flags: u32 = LZMA_STR_ALL_FILTERS as u32 | LZMA_STR_NO_VALIDATION as u32;
     if flags & !supported_flags != 0 {
-        return crate::c_str!("Unsupported flags to lzma_str_to_filters()");
+        return Some(c"Unsupported flags to lzma_str_to_filters()");
     }
-    let mut used: *const c_char = str;
-    let errmsg: *const c_char =
-        str_to_filters(::core::ptr::addr_of_mut!(used), filters, flags, allocator);
-    if !error_pos.is_null() {
-        let n: size_t = used.offset_from(str) as size_t;
+    let mut used: *const c_char = str.as_ptr();
+    let errmsg: *const c_char = str_to_filters(
+        ::core::ptr::addr_of_mut!(used),
+        filters.as_mut_ptr().cast(),
+        flags,
+        allocator,
+    );
+    if let Some(error_pos) = error_pos {
+        let n: size_t = used.offset_from(str.as_ptr()) as size_t;
         *error_pos = if n > INT_MAX as size_t {
             INT_MAX
         } else {
             n as c_int
         };
     }
-    errmsg
+    if errmsg.is_null() {
+        None
+    } else {
+        // Every message is a literal.
+        Some(CStr::from_ptr(errmsg))
+    }
 }
 unsafe fn strfy_filter(
     dest: *mut lzma_str,
@@ -1024,19 +1041,18 @@ unsafe fn strfy_filter(
     }
 }
 #[cfg(feature = "custom_allocator")]
+/// On success `output_str` is a string from `allocator`, otherwise NULL.
+///
+/// # Safety
+/// `allocator` must be NULL or valid.
 pub unsafe fn lzma_str_from_filters(
-    output_str: *mut *mut c_char,
-    filters: *const lzma_filter,
+    output_str: &mut *mut c_char,
+    filters: FilterChain<'_>,
     flags: u32,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> lzma_ret {
-    if output_str.is_null() {
-        return LZMA_PROG_ERROR;
-    }
     *output_str = core::ptr::null_mut();
-    if filters.is_null() {
-        return LZMA_PROG_ERROR;
-    }
+    let filters = filters.as_ptr();
     let supported_flags: u32 = LZMA_STR_ENCODER as u32
         | LZMA_STR_DECODER as u32
         | LZMA_STR_GETOPT_LONG as u32
@@ -1125,15 +1141,16 @@ pub unsafe fn lzma_str_from_filters(
     str_finish(output_str, ::core::ptr::addr_of_mut!(dest), allocator)
 }
 #[cfg(feature = "custom_allocator")]
+/// On success `output_str` is a string from `allocator`, otherwise NULL.
+///
+/// # Safety
+/// `allocator` must be NULL or valid.
 pub unsafe fn lzma_str_list_filters(
-    output_str: *mut *mut c_char,
+    output_str: &mut *mut c_char,
     filter_id: lzma_vli,
     flags: u32,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> lzma_ret {
-    if output_str.is_null() {
-        return LZMA_PROG_ERROR;
-    }
     *output_str = core::ptr::null_mut();
     let supported_flags: u32 = LZMA_STR_ALL_FILTERS as u32
         | LZMA_STR_ENCODER as u32
@@ -1262,23 +1279,22 @@ mod tests {
 
     #[test]
     fn lzma12_options_parse_into_correct_fields() {
-        let mut filters = [lzma_filter {
-            id: LZMA_VLI_UNKNOWN,
-            options: core::ptr::null_mut(),
-        }; 5];
+        let mut filters = [MaybeUninit::uninit(); 5];
         let mut error_pos: c_int = -1;
         unsafe {
             let msg = lzma_str_to_filters(
-                c"lzma2:dict=1MiB,lc=2,lp=1,pb=3,mode=fast,nice=100,mf=hc4,depth=7".as_ptr(),
-                ::core::ptr::addr_of_mut!(error_pos),
-                filters.as_mut_ptr(),
+                c"lzma2:dict=1MiB,lc=2,lp=1,pb=3,mode=fast,nice=100,mf=hc4,depth=7",
+                Some(&mut error_pos),
+                &mut filters,
                 0,
-                core::ptr::null(),
+                Allocator::GLOBAL,
             );
-            assert!(msg.is_null());
-            assert_eq!(filters[0].id, LZMA_FILTER_LZMA2);
-            assert_eq!(filters[1].id, LZMA_VLI_UNKNOWN);
-            let opts = filters[0].options as *const lzma_options_lzma;
+            assert!(msg.is_none());
+            let first = NonNull::from(&mut filters).cast::<lzma_filter>();
+            let filters = FilterChain::from_ptr(first);
+            assert_eq!(filters.iter().count(), 1);
+            assert_eq!(filters.first().id, LZMA_FILTER_LZMA2);
+            let opts = filters.first().options as *const lzma_options_lzma;
             assert_eq!((*opts).dict_size, 1 << 20);
             assert_eq!((*opts).lc, 2);
             assert_eq!((*opts).lp, 1);
@@ -1287,7 +1303,7 @@ mod tests {
             assert_eq!((*opts).nice_len, 100);
             assert_eq!((*opts).mf, LZMA_MF_HC4);
             assert_eq!((*opts).depth, 7);
-            lzma_filters_free(NonNull::from(&mut filters).cast(), core::ptr::null());
+            lzma_filters_free(first, Allocator::GLOBAL);
         }
     }
 }

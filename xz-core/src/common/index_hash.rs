@@ -43,7 +43,7 @@ fn index_stream_size(
 }
 pub unsafe fn lzma_index_hash_init(
     mut index_hash: *mut lzma_index_hash,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
 ) -> *mut lzma_index_hash {
     if index_hash.is_null() {
         index_hash = crate::alloc::internal_alloc_object::<lzma_index_hash>(allocator);
@@ -75,10 +75,7 @@ pub unsafe fn lzma_index_hash_init(
     index_hash
 }
 /// Takes ownership of `index_hash` and frees it.
-pub unsafe fn lzma_index_hash_end(
-    index_hash: NonNull<lzma_index_hash>,
-    allocator: *const lzma_allocator,
-) {
+pub unsafe fn lzma_index_hash_end(index_hash: NonNull<lzma_index_hash>, allocator: Allocator<'_>) {
     crate::alloc::internal_free(index_hash.as_ptr(), allocator);
 }
 pub fn lzma_index_hash_size(index_hash: &lzma_index_hash) -> lzma_vli {

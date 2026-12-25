@@ -4,7 +4,7 @@ use crate::types::*;
 /// On success `filter.options` owns an allocation from `allocator`.
 pub unsafe fn lzma_filter_flags_decode(
     filter: &mut lzma_filter,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: &[u8],
     in_pos: &mut size_t,
 ) -> lzma_ret {

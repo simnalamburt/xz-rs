@@ -89,24 +89,21 @@ pub(crate) unsafe fn free_ptr(ptr: *mut c_void) {
 }
 
 #[cfg(feature = "custom_allocator")]
-pub unsafe fn lzma_alloc(size: size_t, _allocator: *const lzma_allocator) -> *mut c_void {
+pub unsafe fn lzma_alloc(size: size_t, _allocator: Allocator<'_>) -> *mut c_void {
     unsafe { alloc_bytes(size) }
 }
 
 #[cfg(feature = "custom_allocator")]
-pub unsafe fn lzma_alloc_zero(size: size_t, _allocator: *const lzma_allocator) -> *mut c_void {
+pub unsafe fn lzma_alloc_zero(size: size_t, _allocator: Allocator<'_>) -> *mut c_void {
     unsafe { alloc_zeroed_bytes(size) }
 }
 
 #[cfg(feature = "custom_allocator")]
-pub unsafe fn lzma_free(ptr: *mut c_void, _allocator: *const lzma_allocator) {
+pub unsafe fn lzma_free(ptr: *mut c_void, _allocator: Allocator<'_>) {
     unsafe { free_ptr(ptr) };
 }
 
-pub(crate) unsafe fn internal_alloc_bytes(
-    size: size_t,
-    _allocator: *const lzma_allocator,
-) -> *mut c_void {
+pub(crate) unsafe fn internal_alloc_bytes(size: size_t, _allocator: Allocator<'_>) -> *mut c_void {
     let Some(layout) = raw_layout(size as usize, RUST_ALLOC_ALIGN) else {
         return core::ptr::null_mut();
     };
@@ -118,14 +115,14 @@ pub(crate) unsafe fn internal_alloc_bytes(
 
 pub(crate) unsafe fn internal_alloc_untyped_bytes(
     size: size_t,
-    _allocator: *const lzma_allocator,
+    _allocator: Allocator<'_>,
 ) -> *mut c_void {
     alloc_impl(size as usize, RUST_ALLOC_ALIGN, false)
 }
 
 pub(crate) unsafe fn internal_alloc_zeroed_bytes(
     size: size_t,
-    _allocator: *const lzma_allocator,
+    _allocator: Allocator<'_>,
 ) -> *mut c_void {
     let Some(layout) = raw_layout(size as usize, RUST_ALLOC_ALIGN) else {
         return core::ptr::null_mut();
@@ -136,7 +133,7 @@ pub(crate) unsafe fn internal_alloc_zeroed_bytes(
     unsafe { alloc_zeroed(layout).cast() }
 }
 
-pub(crate) unsafe fn internal_alloc_object<T>(_allocator: *const lzma_allocator) -> *mut T {
+pub(crate) unsafe fn internal_alloc_object<T>(_allocator: Allocator<'_>) -> *mut T {
     let Some(layout) = raw_layout(core::mem::size_of::<T>(), core::mem::align_of::<T>()) else {
         return core::ptr::null_mut();
     };
@@ -146,10 +143,7 @@ pub(crate) unsafe fn internal_alloc_object<T>(_allocator: *const lzma_allocator)
     unsafe { alloc(layout).cast::<T>() }
 }
 
-pub(crate) unsafe fn internal_alloc_array<T>(
-    count: size_t,
-    _allocator: *const lzma_allocator,
-) -> *mut T {
+pub(crate) unsafe fn internal_alloc_array<T>(count: size_t, _allocator: Allocator<'_>) -> *mut T {
     let Some(size) = (count as usize).checked_mul(core::mem::size_of::<T>()) else {
         return core::ptr::null_mut();
     };
@@ -164,7 +158,7 @@ pub(crate) unsafe fn internal_alloc_array<T>(
 
 pub(crate) unsafe fn internal_alloc_zeroed_array<T>(
     count: size_t,
-    _allocator: *const lzma_allocator,
+    _allocator: Allocator<'_>,
 ) -> *mut T {
     let Some(size) = (count as usize).checked_mul(core::mem::size_of::<T>()) else {
         return core::ptr::null_mut();
@@ -181,7 +175,7 @@ pub(crate) unsafe fn internal_alloc_zeroed_array<T>(
 pub(crate) unsafe fn internal_free_bytes(
     ptr: *mut c_void,
     size: size_t,
-    _allocator: *const lzma_allocator,
+    _allocator: Allocator<'_>,
 ) {
     let Some(layout) = raw_layout(size as usize, RUST_ALLOC_ALIGN) else {
         return;
@@ -192,21 +186,18 @@ pub(crate) unsafe fn internal_free_bytes(
     unsafe { dealloc(ptr.cast::<u8>(), layout) };
 }
 
-pub(crate) unsafe fn internal_free_untyped(ptr: *mut c_void, _allocator: *const lzma_allocator) {
+pub(crate) unsafe fn internal_free_untyped(ptr: *mut c_void, _allocator: Allocator<'_>) {
     assert!(
         ptr.is_null(),
         "allocated xz-core coders must install a typed end function"
     );
 }
 
-pub(crate) unsafe fn internal_free_untyped_bytes(
-    ptr: *mut c_void,
-    _allocator: *const lzma_allocator,
-) {
+pub(crate) unsafe fn internal_free_untyped_bytes(ptr: *mut c_void, _allocator: Allocator<'_>) {
     unsafe { free_impl(ptr) };
 }
 
-pub(crate) unsafe fn internal_free<T>(ptr: *mut T, _allocator: *const lzma_allocator) {
+pub(crate) unsafe fn internal_free<T>(ptr: *mut T, _allocator: Allocator<'_>) {
     if ptr.is_null() || core::mem::size_of::<T>() == 0 {
         return;
     }
@@ -218,7 +209,7 @@ pub(crate) unsafe fn internal_free<T>(ptr: *mut T, _allocator: *const lzma_alloc
 
 /// Frees an object whose size and alignment come from the pointer's metadata,
 /// which is how a trait object's state is freed after its `end`.
-pub(crate) unsafe fn internal_free_dyn<T: ?Sized>(ptr: *mut T, _allocator: *const lzma_allocator) {
+pub(crate) unsafe fn internal_free_dyn<T: ?Sized>(ptr: *mut T, _allocator: Allocator<'_>) {
     let value = unsafe { Layout::for_value(&*ptr) };
     if value.size() == 0 {
         return;
@@ -229,11 +220,7 @@ pub(crate) unsafe fn internal_free_dyn<T: ?Sized>(ptr: *mut T, _allocator: *cons
     unsafe { dealloc(ptr.cast::<u8>(), layout) };
 }
 
-pub(crate) unsafe fn internal_free_array<T>(
-    ptr: *mut T,
-    count: size_t,
-    _allocator: *const lzma_allocator,
-) {
+pub(crate) unsafe fn internal_free_array<T>(ptr: *mut T, count: size_t, _allocator: Allocator<'_>) {
     let Some(size) = (count as usize).checked_mul(core::mem::size_of::<T>()) else {
         return;
     };
@@ -281,9 +268,9 @@ mod tests {
     #[test]
     fn internal_allocator_round_trip() {
         unsafe {
-            let ptr = internal_alloc_bytes(32, core::ptr::null());
+            let ptr = internal_alloc_bytes(32, Allocator::GLOBAL);
             assert!(!ptr.is_null());
-            internal_free_bytes(ptr, 32, core::ptr::null());
+            internal_free_bytes(ptr, 32, Allocator::GLOBAL);
         }
     }
 }

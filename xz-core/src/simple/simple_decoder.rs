@@ -1,7 +1,7 @@
 use crate::types::*;
 pub(crate) unsafe fn lzma_simple_props_decode(
     options: *mut *mut c_void,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     props: *const u8,
     props_size: size_t,
 ) -> lzma_ret {

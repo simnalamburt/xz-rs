@@ -54,7 +54,7 @@ unsafe fn move_window(mf: *mut lzma_mf) {
 }
 unsafe fn fill_window(
     coder: *mut lzma_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -149,7 +149,7 @@ impl lzma_lz_encoder {
         }
     }
 
-    pub unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    pub unsafe fn end(&mut self, allocator: Allocator<'_>) {
         match *self {
             Self::Lzma1(coder) => crate::alloc::internal_free(coder, allocator),
             Self::Lzma2(coder) => {
@@ -195,7 +195,7 @@ impl lzma_lz_encoder {
 
 unsafe fn lz_encode(
     coder: &mut lzma_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -224,7 +224,7 @@ unsafe fn lz_encode(
 }
 unsafe fn lz_encoder_prepare(
     mf: *mut lzma_mf,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     lz_options: *const lzma_lz_options,
 ) -> bool {
     if (*lz_options).dict_size < LZMA_DICT_SIZE_MIN as size_t
@@ -332,7 +332,7 @@ unsafe fn lz_encoder_prepare(
 }
 unsafe fn lz_encoder_init(
     mf: *mut lzma_mf,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     lz_options: *const lzma_lz_options,
 ) -> bool {
     if (*mf).buffer.is_null() {
@@ -421,7 +421,7 @@ pub fn lzma_lz_encoder_memusage(lz_options: &lzma_lz_options) -> u64 {
         hash_count: 0,
         sons_count: 0,
     };
-    if unsafe { lz_encoder_prepare(::core::ptr::addr_of_mut!(mf), core::ptr::null(), lz_options) } {
+    if unsafe { lz_encoder_prepare(::core::ptr::addr_of_mut!(mf), Allocator::GLOBAL, lz_options) } {
         return UINT64_MAX;
     }
     // mf.size, not mf.size + LZ_EXTRA_SIZE: lz_encoder.c reports the
@@ -432,7 +432,7 @@ pub fn lzma_lz_encoder_memusage(lz_options: &lzma_lz_options) -> u64 {
         + mf.size as u64
         + core::mem::size_of::<lzma_coder>() as u64
 }
-unsafe fn lz_encoder_end(coder: &mut lzma_coder, allocator: *const lzma_allocator) {
+unsafe fn lz_encoder_end(coder: &mut lzma_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
     crate::alloc::internal_free_array(coder.mf.son, coder.mf.sons_count as size_t, allocator);
     crate::alloc::internal_free_array(coder.mf.hash, coder.mf.hash_count as size_t, allocator);
@@ -445,7 +445,7 @@ unsafe fn lz_encoder_end(coder: &mut lzma_coder, allocator: *const lzma_allocato
 }
 unsafe fn lz_encoder_update(
     coder: &mut lzma_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     _filters_null: FilterChain<'_>,
     reversed_filters: FilterChain<'_>,
 ) -> lzma_ret {
@@ -473,11 +473,11 @@ unsafe fn lz_encoder_set_out_limit(
 }
 pub unsafe fn lzma_lz_encoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
     lz_init: unsafe fn(
         *mut lzma_lz_encoder,
-        *const lzma_allocator,
+        Allocator<'_>,
         lzma_vli,
         *const c_void,
         *mut lzma_lz_options,
@@ -546,7 +546,7 @@ pub unsafe fn lzma_lz_encoder_init(
 impl NextCoder for lzma_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -559,7 +559,7 @@ impl NextCoder for lzma_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         lz_encoder_end(self, allocator)
     }
     fn can_update(&self) -> bool {
@@ -567,7 +567,7 @@ impl NextCoder for lzma_coder {
     }
     unsafe fn update(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         filters: FilterChain<'_>,
         reversed_filters: FilterChain<'_>,
     ) -> lzma_ret {

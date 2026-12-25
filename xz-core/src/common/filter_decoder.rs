@@ -21,259 +21,151 @@ pub struct lzma_filter_decoder {
     pub init: lzma_init_function,
     pub memusage: Option<unsafe fn(*const c_void) -> u64>,
     pub props_decode:
-        Option<unsafe fn(*mut *mut c_void, *const lzma_allocator, *const u8, size_t) -> lzma_ret>,
+        Option<unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret>,
 }
 static decoders: [lzma_filter_decoder; 12] = [
     lzma_filter_decoder {
         id: LZMA_FILTER_LZMA1,
         init: Some(
             lzma_lzma_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: Some(lzma_lzma_decoder_memusage as unsafe fn(*const c_void) -> u64),
         props_decode: Some(
             lzma_lzma_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_LZMA1EXT,
         init: Some(
             lzma_lzma_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: Some(lzma_lzma_decoder_memusage as unsafe fn(*const c_void) -> u64),
         props_decode: Some(
             lzma_lzma_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_LZMA2,
         init: Some(
             lzma_lzma2_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: Some(lzma_lzma2_decoder_memusage as unsafe fn(*const c_void) -> u64),
         props_decode: Some(
             lzma_lzma2_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_X86,
         init: Some(
             lzma_simple_x86_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         props_decode: Some(
             lzma_simple_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_POWERPC,
         init: Some(
             lzma_simple_powerpc_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         props_decode: Some(
             lzma_simple_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_IA64,
         init: Some(
             lzma_simple_ia64_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         props_decode: Some(
             lzma_simple_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_ARM,
         init: Some(
             lzma_simple_arm_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         props_decode: Some(
             lzma_simple_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_ARMTHUMB,
         init: Some(
             lzma_simple_armthumb_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         props_decode: Some(
             lzma_simple_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_ARM64,
         init: Some(
             lzma_simple_arm64_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         props_decode: Some(
             lzma_simple_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_SPARC,
         init: Some(
             lzma_simple_sparc_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         props_decode: Some(
             lzma_simple_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_RISCV,
         init: Some(
             lzma_simple_riscv_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: None,
         props_decode: Some(
             lzma_simple_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_DELTA,
         init: Some(
             lzma_delta_decoder_init
-                as unsafe fn(
-                    *mut lzma_next_coder,
-                    *const lzma_allocator,
-                    CoderChain<'_>,
-                ) -> lzma_ret,
+                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
         ),
         memusage: Some(lzma_delta_coder_memusage as unsafe fn(*const c_void) -> u64),
         props_decode: Some(
             lzma_delta_props_decode
-                as unsafe fn(
-                    *mut *mut c_void,
-                    *const lzma_allocator,
-                    *const u8,
-                    size_t,
-                ) -> lzma_ret,
+                as unsafe fn(*mut *mut c_void, Allocator<'_>, *const u8, size_t) -> lzma_ret,
         ),
     },
 ];
@@ -297,7 +189,7 @@ pub fn lzma_filter_decoder_is_supported(id: lzma_vli) -> lzma_bool {
 }
 pub unsafe fn lzma_raw_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     options: FilterChain<'_>,
 ) -> lzma_ret {
     lzma_raw_coder_init(
@@ -337,7 +229,7 @@ pub unsafe fn lzma_raw_decoder_memusage(filters: FilterChain<'_>) -> u64 {
 /// caller must free.
 pub unsafe fn lzma_properties_decode(
     filter: &mut lzma_filter,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     props: &[u8],
 ) -> lzma_ret {
     filter.options = core::ptr::null_mut();

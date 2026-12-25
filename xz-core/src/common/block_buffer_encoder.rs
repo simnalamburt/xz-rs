@@ -127,7 +127,7 @@ unsafe fn block_encode_uncompressed(
 }
 unsafe fn block_encode_normal(
     block: &mut lzma_block,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: &[u8],
     out: NonNull<u8>,
     out_pos: *mut size_t,
@@ -189,7 +189,7 @@ unsafe fn block_encode_normal(
 }
 unsafe fn block_buffer_encode(
     block: &mut lzma_block,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: &[u8],
     out: NonNull<u8>,
     out_pos: *mut size_t,
@@ -272,7 +272,7 @@ unsafe fn block_buffer_encode(
 #[inline(always)]
 pub unsafe fn lzma_block_buffer_encode(
     block: &mut lzma_block,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: &[u8],
     out: OutBuf<'_>,
     out_pos: &mut size_t,
@@ -297,7 +297,7 @@ pub unsafe fn lzma_block_uncomp_encode(
 ) -> lzma_ret {
     block_buffer_encode(
         block,
-        core::ptr::null(),
+        Allocator::GLOBAL,
         input,
         out.as_non_null(),
         out_pos,

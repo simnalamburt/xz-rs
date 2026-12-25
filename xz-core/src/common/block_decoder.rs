@@ -25,7 +25,7 @@ fn is_size_valid(size: lzma_vli, reference: lzma_vli) -> bool {
 }
 unsafe fn block_decode(
     coder: &mut lzma_block_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: *const u8,
     in_pos: *mut size_t,
     in_size: size_t,
@@ -141,44 +141,32 @@ unsafe fn block_decode(
     }
     LZMA_STREAM_END
 }
-unsafe fn block_decoder_end(coder: &mut lzma_block_coder, allocator: *const lzma_allocator) {
+unsafe fn block_decoder_end(coder: &mut lzma_block_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
 }
 pub(crate) unsafe fn lzma_block_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     block: NonNull<lzma_block>,
 ) -> lzma_ret {
     let block_ptr: *mut lzma_block = block.as_ptr();
     let block: &lzma_block = &*block_ptr;
     if core::mem::transmute::<
-        Option<
-            unsafe fn(*mut lzma_next_coder, *const lzma_allocator, NonNull<lzma_block>) -> lzma_ret,
-        >,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_block>) -> lzma_ret>,
         uintptr_t,
     >(Some(
         lzma_block_decoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                *const lzma_allocator,
-                NonNull<lzma_block>,
-            ) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_block>) -> lzma_ret,
     )) != (*next).init
     {
         lzma_next_end(next, allocator);
     }
     (*next).init = core::mem::transmute::<
-        Option<
-            unsafe fn(*mut lzma_next_coder, *const lzma_allocator, NonNull<lzma_block>) -> lzma_ret,
-        >,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_block>) -> lzma_ret>,
         uintptr_t,
     >(Some(
         lzma_block_decoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                *const lzma_allocator,
-                NonNull<lzma_block>,
-            ) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_block>) -> lzma_ret,
     ));
     if lzma_block_unpadded_size(block) == 0
         || !(block.uncompressed_size <= LZMA_VLI_MAX || block.uncompressed_size == LZMA_VLI_UNKNOWN)
@@ -225,7 +213,7 @@ pub(crate) unsafe fn lzma_block_decoder_init(
 impl NextCoder for lzma_block_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -238,7 +226,7 @@ impl NextCoder for lzma_block_coder {
             self, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
         )
     }
-    unsafe fn end(&mut self, allocator: *const lzma_allocator) {
+    unsafe fn end(&mut self, allocator: Allocator<'_>) {
         block_decoder_end(self, allocator)
     }
 }

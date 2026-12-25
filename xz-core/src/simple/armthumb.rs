@@ -58,7 +58,7 @@ unsafe fn armthumb_code(
 }
 unsafe fn armthumb_coder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
     is_encoder: bool,
 ) -> lzma_ret {
@@ -75,14 +75,14 @@ unsafe fn armthumb_coder_init(
 }
 pub(crate) unsafe fn lzma_simple_armthumb_encoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     armthumb_coder_init(next, allocator, filters, true)
 }
 pub(crate) unsafe fn lzma_simple_armthumb_decoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     filters: CoderChain<'_>,
 ) -> lzma_ret {
     armthumb_coder_init(next, allocator, filters, false)

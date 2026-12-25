@@ -5,7 +5,7 @@ use core::ptr::NonNull;
 /// `block.filters` must be valid for the decoder.
 pub unsafe fn lzma_block_buffer_decode(
     block: &mut lzma_block,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     input: InBuf<'_>,
     in_pos: &mut size_t,
     out: OutBuf<'_>,

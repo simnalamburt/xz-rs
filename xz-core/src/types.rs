@@ -1074,6 +1074,7 @@ pub(crate) struct lzma_simple_coder {
     pub(crate) size: size_t,
     pub(crate) buffer: *mut u8,
 }
+pub use crate::alloc::Allocator;
 pub use crate::check::check::{
     lzma_check_finish, lzma_check_init, lzma_check_is_supported, lzma_check_size, lzma_check_update,
 };

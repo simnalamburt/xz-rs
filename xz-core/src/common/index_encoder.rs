@@ -21,7 +21,7 @@ pub const SEQ_COUNT: index_encoder_seq = 1;
 pub const SEQ_INDICATOR: index_encoder_seq = 0;
 unsafe fn index_encode(
     coder: &mut lzma_index_coder,
-    _allocator: *const lzma_allocator,
+    _allocator: Allocator<'_>,
     _in_0: *const u8,
     _in_pos: *mut size_t,
     _in_size: size_t,
@@ -136,37 +136,25 @@ unsafe fn index_encoder_reset(coder: *mut lzma_index_coder, i: NonNull<lzma_inde
 }
 pub(crate) unsafe fn lzma_index_encoder_init(
     next: *mut lzma_next_coder,
-    allocator: *const lzma_allocator,
+    allocator: Allocator<'_>,
     i: NonNull<lzma_index>,
 ) -> lzma_ret {
     if core::mem::transmute::<
-        Option<
-            unsafe fn(*mut lzma_next_coder, *const lzma_allocator, NonNull<lzma_index>) -> lzma_ret,
-        >,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_index>) -> lzma_ret>,
         uintptr_t,
     >(Some(
         lzma_index_encoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                *const lzma_allocator,
-                NonNull<lzma_index>,
-            ) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_index>) -> lzma_ret,
     )) != (*next).init
     {
         lzma_next_end(next, allocator);
     }
     (*next).init = core::mem::transmute::<
-        Option<
-            unsafe fn(*mut lzma_next_coder, *const lzma_allocator, NonNull<lzma_index>) -> lzma_ret,
-        >,
+        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_index>) -> lzma_ret>,
         uintptr_t,
     >(Some(
         lzma_index_encoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                *const lzma_allocator,
-                NonNull<lzma_index>,
-            ) -> lzma_ret,
+            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_index>) -> lzma_ret,
     ));
     if (*next).coder.is_none() {
         let coder = crate::alloc::internal_alloc_object::<lzma_index_coder>(allocator);
@@ -181,7 +169,7 @@ pub(crate) unsafe fn lzma_index_encoder_init(
 impl NextCoder for lzma_index_coder {
     unsafe fn code(
         &mut self,
-        allocator: *const lzma_allocator,
+        allocator: Allocator<'_>,
         input: *const u8,
         in_pos: *mut size_t,
         in_size: size_t,
@@ -292,7 +280,7 @@ pub(crate) unsafe fn index_encode_all(
     let out_start: size_t = *out_pos;
     let mut ret: lzma_ret = index_encode(
         &mut coder,
-        core::ptr::null(),
+        Allocator::GLOBAL,
         core::ptr::null(),
         core::ptr::null_mut(),
         0,
