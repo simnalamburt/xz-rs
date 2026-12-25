@@ -1105,7 +1105,10 @@ unsafe fn lzma_encoder_init(
     }
     ret
 }
-pub(crate) unsafe fn lzma_lzma_encoder_init(
+/// `lzma_lzma_encoder_init` for `lzma_filter_info`. `lzma_next_filter_init` compares it, and
+/// only a copy of the same value is sure to be equal: see `lzma_next_coder_init`.
+pub(crate) static LZMA1_ENCODER_INIT: lzma_init_function = Some(lzma_lzma_encoder_init);
+unsafe fn lzma_lzma_encoder_init(
     next: *mut lzma_next_coder,
     allocator: Allocator<'_>,
     filters: CoderChain<'_>,

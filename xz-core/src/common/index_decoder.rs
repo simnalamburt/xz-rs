@@ -270,51 +270,7 @@ pub(crate) unsafe fn lzma_index_decoder_init(
     memlimit: u64,
     input_size_max: u64,
 ) -> lzma_ret {
-    if core::mem::transmute::<
-        Option<
-            unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                NonNull<*mut lzma_index>,
-                u64,
-                u64,
-            ) -> lzma_ret,
-        >,
-        uintptr_t,
-    >(Some(
-        lzma_index_decoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                NonNull<*mut lzma_index>,
-                u64,
-                u64,
-            ) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<
-            unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                NonNull<*mut lzma_index>,
-                u64,
-                u64,
-            ) -> lzma_ret,
-        >,
-        uintptr_t,
-    >(Some(
-        lzma_index_decoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                NonNull<*mut lzma_index>,
-                u64,
-                u64,
-            ) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(next, allocator);
     let mut coder: *mut lzma_index_coder = (*next).coder_as::<lzma_index_coder>();
     if coder.is_null() {
         coder = crate::alloc::internal_alloc_object::<lzma_index_coder>(allocator);

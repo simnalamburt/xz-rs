@@ -103,14 +103,7 @@ unsafe fn alone_decode(
             let filters: [lzma_filter_info; 2] = [
                 lzma_filter_info_s {
                     id: LZMA_FILTER_LZMA1EXT,
-                    init: Some(
-                        lzma_lzma_decoder_init
-                            as unsafe fn(
-                                *mut lzma_next_coder,
-                                Allocator<'_>,
-                                CoderChain<'_>,
-                            ) -> lzma_ret,
-                    ),
+                    init: LZMA1_DECODER_INIT,
                     options: ::core::ptr::addr_of_mut!(coder.options) as *mut c_void,
                 },
                 lzma_filter_info_s {
@@ -158,23 +151,7 @@ pub(crate) unsafe fn lzma_alone_decoder_init(
     memlimit: u64,
     picky: bool,
 ) -> lzma_ret {
-    if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, bool) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        lzma_alone_decoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, bool) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, bool) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        lzma_alone_decoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, bool) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(next, allocator);
     let mut coder: *mut lzma_alone_coder = (*next).coder_as::<lzma_alone_coder>();
     if coder.is_null() {
         coder = crate::alloc::internal_alloc_object::<lzma_alone_coder>(allocator);

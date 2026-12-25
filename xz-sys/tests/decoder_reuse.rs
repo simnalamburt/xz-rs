@@ -1,4 +1,4 @@
-//! Reinitialising a decoder that failed to allocate memory.
+//! Reinitialising a coder: one that failed to allocate memory, and one that has it.
 #![cfg(not(target_family = "wasm"))]
 
 mod common;
@@ -170,5 +170,73 @@ fn microlzma_decoder_can_be_reused_after_an_allocation_failure() {
     check("microlzma", &file, &file, |strm, dict_size| unsafe {
         let uncomp_size = DATA.len() as u64;
         lzma_microlzma_decoder(strm, file.len() as u64, uncomp_size, 1, dict_size)
+    });
+}
+
+/// Runs the same coder twice in one stream, the second time without an allocator that works.
+fn check_second_use(name: &str, input: &[u8], init: impl Fn(&mut lzma_stream) -> lzma_ret) {
+    let limited = Limited::new();
+    let allocator = limited.allocator();
+    unsafe {
+        let mut strm: lzma_stream = mem::zeroed();
+        strm.allocator = &allocator;
+        assert_eq!(init(&mut strm), LZMA_OK, "{name}");
+        let first = finish(&mut strm, input);
+        assert_eq!(first.0, LZMA_STREAM_END, "{name}");
+        limited.set(0);
+        assert_eq!(init(&mut strm), LZMA_OK, "{name}");
+        assert_eq!(finish(&mut strm, input), first, "{name}");
+        lzma_end(&mut strm);
+    }
+}
+
+// A coder keeps its memory if the same function sets it up again. That must not depend on
+// the address of the function, which Miri makes different from one use to the next.
+#[test]
+fn a_second_use_takes_the_memory_of_the_first() {
+    let options = options(SMALL);
+    let lzma = alone(SMALL);
+    let microlzma = encode(|strm| unsafe { lzma_microlzma_encoder(strm, &options) });
+    let mut lzma2 = options;
+    let filters = [
+        lzma_filter {
+            id: LZMA_FILTER_X86,
+            options: ptr::null_mut(),
+        },
+        lzma_filter {
+            id: LZMA_FILTER_LZMA2,
+            options: ptr::from_mut(&mut lzma2).cast(),
+        },
+        lzma_filter {
+            id: LZMA_VLI_UNKNOWN,
+            options: ptr::null_mut(),
+        },
+    ];
+    let raw = encode(|strm| unsafe { lzma_raw_encoder(strm, filters.as_ptr()) });
+
+    check_second_use(".lzma encoder", DATA, |strm| unsafe {
+        lzma_alone_encoder(strm, &options)
+    });
+    check_second_use(".lzma decoder", &lzma, |strm| unsafe {
+        lzma_alone_decoder(strm, u64::MAX)
+    });
+    check_second_use(".lzma, auto decoder", &lzma, |strm| unsafe {
+        lzma_auto_decoder(strm, u64::MAX, 0)
+    });
+    check_second_use(".lz decoder", &lzip(SMALL), |strm| unsafe {
+        lzma_lzip_decoder(strm, u64::MAX, 0)
+    });
+    check_second_use("MicroLZMA encoder", DATA, |strm| unsafe {
+        lzma_microlzma_encoder(strm, &options)
+    });
+    check_second_use("MicroLZMA decoder", &microlzma, |strm| unsafe {
+        let uncomp_size = DATA.len() as u64;
+        lzma_microlzma_decoder(strm, microlzma.len() as u64, uncomp_size, 1, SMALL)
+    });
+    check_second_use("raw encoder", DATA, |strm| unsafe {
+        lzma_raw_encoder(strm, filters.as_ptr())
+    });
+    check_second_use("raw decoder", &raw, |strm| unsafe {
+        lzma_raw_decoder(strm, filters.as_ptr())
     });
 }

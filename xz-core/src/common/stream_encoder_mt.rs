@@ -1186,23 +1186,7 @@ unsafe fn stream_encoder_mt_init(
     allocator: Allocator<'_>,
     options: &lzma_mt,
 ) -> lzma_ret {
-    if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        stream_encoder_mt_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        stream_encoder_mt_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(next, allocator);
     let mut easy: lzma_options_easy = lzma_options_easy {
         filters: [lzma_filter {
             id: 0,

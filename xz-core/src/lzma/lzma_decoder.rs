@@ -3095,7 +3095,10 @@ unsafe fn lzma_decoder_init(
     (*lz).set_uncompressed(uncomp_size, allow_eopm);
     LZMA_OK
 }
-pub(crate) unsafe fn lzma_lzma_decoder_init(
+/// `lzma_lzma_decoder_init` for `lzma_filter_info`. `lzma_next_filter_init` compares it, and
+/// only a copy of the same value is sure to be equal: see `lzma_next_coder_init`.
+pub(crate) static LZMA1_DECODER_INIT: lzma_init_function = Some(lzma_lzma_decoder_init);
+unsafe fn lzma_lzma_decoder_init(
     next: *mut lzma_next_coder,
     allocator: Allocator<'_>,
     filters: CoderChain<'_>,

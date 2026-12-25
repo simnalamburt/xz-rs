@@ -1444,23 +1444,7 @@ unsafe fn stream_decoder_mt_init(
     if options.flags & !(LZMA_SUPPORTED_FLAGS as u32) != 0 {
         return LZMA_OPTIONS_ERROR;
     }
-    if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        stream_decoder_mt_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        stream_decoder_mt_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(next, allocator);
     coder = (*next).coder_as::<lzma_stream_coder>();
     if coder.is_null() {
         coder = stream_decoder_mt_create_coder(next, allocator);

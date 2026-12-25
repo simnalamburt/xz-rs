@@ -72,6 +72,22 @@ pub unsafe fn lzma_bufcpy(
     *out_pos += copy_size;
     copy_size
 }
+/// Frees what `next` holds unless this function set it up in an earlier call, and marks
+/// `next` as set up by this function. It does the work of the macro of that name in C.
+///
+/// C compares the address of the function. A function in Rust may have more than one
+/// address, so this takes the address of a `static` in it, which has only one.
+macro_rules! lzma_next_coder_init {
+    ($next:expr, $allocator:expr) => {{
+        static INIT: u8 = 0;
+        let init: uintptr_t = &raw const INIT as uintptr_t;
+        if init != (*$next).init {
+            lzma_next_end($next, $allocator);
+        }
+        (*$next).init = init;
+    }};
+}
+pub(crate) use lzma_next_coder_init;
 pub unsafe fn lzma_next_filter_init(
     next: *mut lzma_next_coder,
     allocator: Allocator<'_>,
