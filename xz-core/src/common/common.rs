@@ -72,15 +72,17 @@ pub unsafe fn lzma_bufcpy(
     *out_pos += copy_size;
     copy_size
 }
-/// Frees what `next` holds unless this function set it up in an earlier call, and marks
-/// `next` as set up by this function. It does the work of the macro of that name in C.
+/// Frees what `next` holds unless `$func` set it up in an earlier call, and marks `next`
+/// as set up by `$func`. It does the work of the macro of that name in C.
 ///
-/// C compares the address of the function. A function in Rust may have more than one
-/// address, so this takes the address of a `static` in it, which has only one.
+/// Two mentions of a function may give two addresses in Rust. This takes the address from
+/// a `static`, where it is only made once. If two functions got the same address, they
+/// would have the same code and set up the same coder.
 macro_rules! lzma_next_coder_init {
-    ($next:expr, $allocator:expr) => {{
-        static INIT: u8 = 0;
-        let init: uintptr_t = &raw const INIT as uintptr_t;
+    ($func:path, $next:expr, $allocator:expr) => {{
+        static INIT: unsafe fn() =
+            unsafe { core::mem::transmute::<*const (), unsafe fn()>($func as *const ()) };
+        let init: uintptr_t = INIT as uintptr_t;
         if init != (*$next).init {
             lzma_next_end($next, $allocator);
         }

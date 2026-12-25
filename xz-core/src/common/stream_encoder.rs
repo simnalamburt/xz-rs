@@ -263,7 +263,7 @@ unsafe fn stream_encoder_init(
     filters: FilterChain<'_>,
     check: lzma_check,
 ) -> lzma_ret {
-    lzma_next_coder_init!(next, allocator);
+    lzma_next_coder_init!(stream_encoder_init, next, allocator);
     let mut coder: *mut lzma_stream_coder = (*next).coder_as::<lzma_stream_coder>();
     if coder.is_null() {
         coder = crate::common::common::lzma_alloc_object::<lzma_stream_coder>(allocator);

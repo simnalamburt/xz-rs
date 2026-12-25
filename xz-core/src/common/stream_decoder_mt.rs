@@ -1444,7 +1444,7 @@ unsafe fn stream_decoder_mt_init(
     if options.flags & !(LZMA_SUPPORTED_FLAGS as u32) != 0 {
         return LZMA_OPTIONS_ERROR;
     }
-    lzma_next_coder_init!(next, allocator);
+    lzma_next_coder_init!(stream_decoder_mt_init, next, allocator);
     coder = (*next).coder_as::<lzma_stream_coder>();
     if coder.is_null() {
         coder = stream_decoder_mt_create_coder(next, allocator);

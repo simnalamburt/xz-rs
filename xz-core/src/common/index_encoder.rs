@@ -139,7 +139,7 @@ pub(crate) unsafe fn lzma_index_encoder_init(
     allocator: Allocator<'_>,
     i: NonNull<lzma_index>,
 ) -> lzma_ret {
-    lzma_next_coder_init!(next, allocator);
+    lzma_next_coder_init!(lzma_index_encoder_init, next, allocator);
     if (*next).coder.is_none() {
         let coder = crate::alloc::internal_alloc_object::<lzma_index_coder>(allocator);
         if coder.is_null() {

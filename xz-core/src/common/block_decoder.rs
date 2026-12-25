@@ -151,7 +151,7 @@ pub(crate) unsafe fn lzma_block_decoder_init(
 ) -> lzma_ret {
     let block_ptr: *mut lzma_block = block.as_ptr();
     let block: &lzma_block = &*block_ptr;
-    lzma_next_coder_init!(next, allocator);
+    lzma_next_coder_init!(lzma_block_decoder_init, next, allocator);
     if lzma_block_unpadded_size(block) == 0
         || !(block.uncompressed_size <= LZMA_VLI_MAX || block.uncompressed_size == LZMA_VLI_UNKNOWN)
     {

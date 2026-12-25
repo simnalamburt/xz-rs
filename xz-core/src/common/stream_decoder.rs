@@ -304,7 +304,7 @@ pub(crate) unsafe fn lzma_stream_decoder_init(
     memlimit: u64,
     flags: u32,
 ) -> lzma_ret {
-    lzma_next_coder_init!(next, allocator);
+    lzma_next_coder_init!(lzma_stream_decoder_init, next, allocator);
     if flags & !(LZMA_SUPPORTED_FLAGS as u32) != 0 {
         return LZMA_OPTIONS_ERROR;
     }

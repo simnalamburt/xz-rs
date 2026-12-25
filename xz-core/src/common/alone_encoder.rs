@@ -58,7 +58,7 @@ unsafe fn alone_encoder_init(
     allocator: Allocator<'_>,
     options: &lzma_options_lzma,
 ) -> lzma_ret {
-    lzma_next_coder_init!(next, allocator);
+    lzma_next_coder_init!(alone_encoder_init, next, allocator);
     let mut coder: *mut lzma_alone_coder = (*next).coder_as::<lzma_alone_coder>();
     if coder.is_null() {
         coder = crate::alloc::internal_alloc_object::<lzma_alone_coder>(allocator);

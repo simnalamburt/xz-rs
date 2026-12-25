@@ -123,7 +123,7 @@ pub(crate) unsafe fn lzma_block_encoder_init(
 ) -> lzma_ret {
     let block_ptr: *mut lzma_block = block.as_ptr();
     let block: &lzma_block = &*block_ptr;
-    lzma_next_coder_init!(next, allocator);
+    lzma_next_coder_init!(lzma_block_encoder_init, next, allocator);
     if block.version > 1 {
         return LZMA_OPTIONS_ERROR;
     }

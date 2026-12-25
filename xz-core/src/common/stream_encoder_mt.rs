@@ -1186,7 +1186,7 @@ unsafe fn stream_encoder_mt_init(
     allocator: Allocator<'_>,
     options: &lzma_mt,
 ) -> lzma_ret {
-    lzma_next_coder_init!(next, allocator);
+    lzma_next_coder_init!(stream_encoder_mt_init, next, allocator);
     let mut easy: lzma_options_easy = lzma_options_easy {
         filters: [lzma_filter {
             id: 0,

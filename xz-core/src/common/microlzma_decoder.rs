@@ -141,7 +141,7 @@ unsafe fn microlzma_decoder_init(
     uncomp_size_is_exact: bool,
     dict_size: u32,
 ) -> lzma_ret {
-    lzma_next_coder_init!(next, allocator);
+    lzma_next_coder_init!(microlzma_decoder_init, next, allocator);
     let mut coder: *mut lzma_microlzma_coder = (*next).coder_as::<lzma_microlzma_coder>();
     if coder.is_null() {
         coder = crate::alloc::internal_alloc_object::<lzma_microlzma_coder>(allocator);
