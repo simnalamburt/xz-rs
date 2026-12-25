@@ -320,6 +320,9 @@ pub unsafe fn lzma_lz_decoder_init(
             (*coder).dict.size.wrapping_add(LZ_DICT_EXTRA as size_t),
             allocator,
         );
+        // If the allocation fails, the next init must not take the size for that
+        // of an existing buffer.
+        (*coder).dict.size = 0;
         (*coder).dict.buf = crate::alloc::internal_alloc_array::<u8>(
             alloc_size.wrapping_add(LZ_DICT_EXTRA as size_t),
             allocator,

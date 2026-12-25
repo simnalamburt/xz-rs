@@ -330,13 +330,16 @@ pub(crate) unsafe fn lzma_stream_decoder_init(
         if coder.is_null() {
             return LZMA_MEM_ERROR;
         }
+        // lzma_auto_decoder can come back here after an error, so the coder is only
+        // stored once it is complete.
+        (*coder).block_options = crate::alloc::internal_alloc_object::<lzma_block>(allocator);
+        if (*coder).block_options.is_null() {
+            crate::alloc::internal_free(coder, allocator);
+            return LZMA_MEM_ERROR;
+        }
         (*next).set_coder(coder);
         (*coder).block_decoder = LZMA_NEXT_CODER_INIT;
         (*coder).index_hash = core::ptr::null_mut();
-        (*coder).block_options = crate::alloc::internal_alloc_object::<lzma_block>(allocator);
-        if (*coder).block_options.is_null() {
-            return LZMA_MEM_ERROR;
-        }
     }
     (*coder).memlimit = if 1 > memlimit { 1 } else { memlimit };
     (*coder).memusage = LZMA_MEMUSAGE_BASE;

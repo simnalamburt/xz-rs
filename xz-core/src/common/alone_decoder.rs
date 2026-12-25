@@ -125,6 +125,7 @@ unsafe fn alone_decode(
                 CoderChain::from_ptr(NonNull::from(&filters).cast()),
             );
             if ret_ != LZMA_OK {
+                lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
                 return ret_;
             }
             coder.sequence = SEQ_CODE;

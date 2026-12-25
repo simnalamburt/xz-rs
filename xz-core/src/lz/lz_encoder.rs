@@ -333,11 +333,6 @@ unsafe fn lz_encoder_init(
         if (*mf).buffer.is_null() {
             return true;
         }
-        core::ptr::write_bytes(
-            (*mf).buffer.offset((*mf).size as isize) as *mut u8,
-            0 as u8,
-            LZMA_MEMCMPLEN_EXTRA as usize,
-        );
     }
     (*mf).offset = (*mf).cyclic_size;
     (*mf).read_pos = 0;
@@ -378,6 +373,12 @@ unsafe fn lz_encoder_init(
                 .offset(-((*mf).write_pos as isize)) as *const u8,
             (*mf).buffer as *mut u8,
             (*mf).write_pos as size_t,
+        );
+        // As in fill_window: lzma_memcmplen reads these and ignores them.
+        core::ptr::write_bytes(
+            (*mf).buffer.offset((*mf).write_pos as isize),
+            0,
+            LZMA_MEMCMPLEN_EXTRA as usize,
         );
         (*mf).action = LZMA_SYNC_FLUSH;
         ((*mf).skip)(mf, (*mf).write_pos);

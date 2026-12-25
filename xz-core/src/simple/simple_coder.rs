@@ -189,21 +189,24 @@ pub(crate) unsafe fn lzma_simple_coder_init(
         if coder.is_null() {
             return LZMA_MEM_ERROR;
         }
-        (*next).set_coder(coder);
-        (*coder).next = LZMA_NEXT_CODER_INIT;
-        (*coder).filter = filter;
         (*coder).allocated = 2 * unfiltered_max;
-        (*coder).simple = core::ptr::null_mut();
         (*coder).buffer = crate::alloc::internal_alloc_array::<u8>((*coder).allocated, allocator);
         if (*coder).buffer.is_null() {
+            crate::alloc::internal_free(coder, allocator);
             return LZMA_MEM_ERROR;
         }
+        (*coder).simple = core::ptr::null_mut();
         if simple_size > 0 {
             (*coder).simple = crate::alloc::internal_alloc_untyped_bytes(simple_size, allocator);
             if (*coder).simple.is_null() {
+                crate::alloc::internal_free_array((*coder).buffer, (*coder).allocated, allocator);
+                crate::alloc::internal_free(coder, allocator);
                 return LZMA_MEM_ERROR;
             }
         }
+        (*next).set_coder(coder);
+        (*coder).next = LZMA_NEXT_CODER_INIT;
+        (*coder).filter = filter;
     }
     if !filters.first().options.is_null() {
         let simple: *const lzma_options_bcj = filters.first().options as *const lzma_options_bcj;
