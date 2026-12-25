@@ -142,6 +142,7 @@ unsafe fn lzip_decode(
                 }
                 coder.options.dict_size = (1u32 << b2log) - (fracnum << (b2log - 4));
                 coder.options.preset_dict = core::ptr::null();
+                coder.options.preset_dict_size = 0;
                 coder.options.lc = LZIP_LC;
                 coder.options.lp = LZIP_LP;
                 coder.options.pb = LZIP_PB;
