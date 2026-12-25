@@ -902,11 +902,12 @@ unsafe fn iter_set_info(iter: &mut lzma_index_iter) {
     }
 }
 /// # Safety
-/// The iterator keeps `i` as a bare pointer, so `i` must stay live and
-/// unmodified for as long as `iter` is used. The borrow ends when this call
-/// returns; nothing ties the two lifetimes together.
-pub unsafe fn lzma_index_iter_init(iter: &mut lzma_index_iter, i: &lzma_index) {
-    iter.internal[ITER_INDEX as usize].p = (i as *const lzma_index).cast::<c_void>();
+/// The iterator keeps `i`, which must stay live for as long as `iter` is used.
+/// [`lzma_index_append`] may change it in the meantime, and so may [`lzma_index_cat`]
+/// that puts another index at its end. `i` must then not come from a reference, because
+/// the change would end the borrow.
+pub unsafe fn lzma_index_iter_init(iter: &mut lzma_index_iter, i: NonNull<lzma_index>) {
+    iter.internal[ITER_INDEX as usize].p = i.as_ptr().cast_const().cast::<c_void>();
     lzma_index_iter_rewind(iter);
 }
 pub fn lzma_index_iter_rewind(iter: &mut lzma_index_iter) {

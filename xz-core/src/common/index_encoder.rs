@@ -128,7 +128,7 @@ unsafe fn index_encode(
     ret
 }
 unsafe fn index_encoder_reset(coder: *mut lzma_index_coder, i: NonNull<lzma_index>) {
-    lzma_index_iter_init(&mut (*coder).iter, i.as_ref());
+    lzma_index_iter_init(&mut (*coder).iter, i);
     (*coder).sequence = SEQ_INDICATOR;
     (*coder).index = i.as_ptr();
     (*coder).pos = 0;
