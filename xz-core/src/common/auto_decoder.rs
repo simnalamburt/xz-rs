@@ -150,21 +150,7 @@ unsafe fn auto_decoder_init(
     memlimit: u64,
     flags: u32,
 ) -> lzma_ret {
-    if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        auto_decoder_init as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        auto_decoder_init as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(auto_decoder_init, next, allocator);
     if flags & !(LZMA_SUPPORTED_FLAGS as u32) != 0 {
         return LZMA_OPTIONS_ERROR;
     }

@@ -128,7 +128,7 @@ unsafe fn index_encode(
     ret
 }
 unsafe fn index_encoder_reset(coder: *mut lzma_index_coder, i: NonNull<lzma_index>) {
-    lzma_index_iter_init(&mut (*coder).iter, i.as_ref());
+    lzma_index_iter_init(&mut (*coder).iter, i);
     (*coder).sequence = SEQ_INDICATOR;
     (*coder).index = i.as_ptr();
     (*coder).pos = 0;
@@ -139,23 +139,7 @@ pub(crate) unsafe fn lzma_index_encoder_init(
     allocator: Allocator<'_>,
     i: NonNull<lzma_index>,
 ) -> lzma_ret {
-    if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_index>) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        lzma_index_encoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_index>) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_index>) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        lzma_index_encoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_index>) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(lzma_index_encoder_init, next, allocator);
     if (*next).coder.is_none() {
         let coder = crate::alloc::internal_alloc_object::<lzma_index_coder>(allocator);
         if coder.is_null() {

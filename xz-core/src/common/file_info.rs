@@ -312,7 +312,12 @@ unsafe fn file_info_decode(
                 }
                 coder.file_target_pos -= seek_amount;
                 if coder.file_target_pos == 0 {
-                    coder.header_flags = coder.first_header_flags;
+                    // Not an assignment: the reserved fields are not initialized.
+                    core::ptr::copy_nonoverlapping(
+                        ::core::ptr::addr_of!(coder.first_header_flags),
+                        ::core::ptr::addr_of_mut!(coder.header_flags),
+                        1,
+                    );
                     coder.sequence = SEQ_HEADER_COMPARE;
                     continue;
                 }
@@ -473,51 +478,7 @@ unsafe fn lzma_file_info_decoder_init(
     memlimit: u64,
     file_size: u64,
 ) -> lzma_ret {
-    if core::mem::transmute::<
-        Option<
-            unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                NonNull<*mut lzma_index>,
-                u64,
-                u64,
-            ) -> lzma_ret,
-        >,
-        uintptr_t,
-    >(Some(
-        lzma_file_info_decoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                NonNull<*mut lzma_index>,
-                u64,
-                u64,
-            ) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<
-            unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                NonNull<*mut lzma_index>,
-                u64,
-                u64,
-            ) -> lzma_ret,
-        >,
-        uintptr_t,
-    >(Some(
-        lzma_file_info_decoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                NonNull<*mut lzma_index>,
-                u64,
-                u64,
-            ) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(lzma_file_info_decoder_init, next, allocator);
     let mut coder: *mut lzma_file_info_coder = (*next).coder_as::<lzma_file_info_coder>();
     if coder.is_null() {
         coder = crate::alloc::internal_alloc_object::<lzma_file_info_coder>(allocator);

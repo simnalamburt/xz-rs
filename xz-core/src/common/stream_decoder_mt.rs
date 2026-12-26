@@ -768,7 +768,12 @@ unsafe fn stream_decode_mt_thread_init(
         return Some(ret);
     }
     (*(*coder).thr).mem_filters = (*coder).mem_next_filters;
-    (*(*coder).thr).block_options = *(*coder).block_options;
+    // Not an assignment: raw_check and the reserved fields are not initialized.
+    core::ptr::copy_nonoverlapping(
+        (*coder).block_options,
+        ::core::ptr::addr_of_mut!((*(*coder).thr).block_options),
+        1,
+    );
     (*(*coder).thr).block_options.filters =
         ::core::ptr::addr_of_mut!((*coder).filters) as *mut lzma_filter;
     ret = lzma_block_decoder_init(
@@ -1439,23 +1444,7 @@ unsafe fn stream_decoder_mt_init(
     if options.flags & !(LZMA_SUPPORTED_FLAGS as u32) != 0 {
         return LZMA_OPTIONS_ERROR;
     }
-    if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        stream_decoder_mt_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        stream_decoder_mt_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, &lzma_mt) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(stream_decoder_mt_init, next, allocator);
     coder = (*next).coder_as::<lzma_stream_coder>();
     if coder.is_null() {
         coder = stream_decoder_mt_create_coder(next, allocator);

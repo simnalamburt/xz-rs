@@ -378,6 +378,8 @@ unsafe fn make_short_rep(optimal: *mut lzma_optimal) {
 unsafe fn is_short_rep(optimal: *const lzma_optimal) -> bool {
     (*optimal).back_prev == 0
 }
+// Inlined, it makes the rest of lzma_lzma_optimum_normal slower for random data.
+#[inline(never)]
 unsafe fn backward(
     coder: *mut lzma_lzma1_encoder,
     len_res: *mut u32,
@@ -385,7 +387,6 @@ unsafe fn backward(
     mut cur: u32,
 ) {
     let opts = opts_ptr(coder);
-    let opt0 = opts;
     (*coder).opts_end_index = cur;
     let mut pos_mem: u32 = (*opts.add(cur as usize)).pos_prev;
     let mut back_mem: u32 = (*opts.add(cur as usize)).back_prev;
@@ -402,20 +403,23 @@ unsafe fn backward(
                 (*opt_prev).back_prev = (*opt_cur).back_prev_2;
             }
         }
-        let pos_prev: u32 = pos_mem;
-        let back_cur: u32 = back_mem;
-        back_mem = (*opts.add(pos_prev as usize)).back_prev;
-        pos_mem = (*opts.add(pos_prev as usize)).pos_prev;
-        (*opts.add(pos_prev as usize)).back_prev = back_cur;
-        (*opts.add(pos_prev as usize)).pos_prev = cur;
-        cur = pos_prev;
-        if cur == 0 {
+        // C goes on to swap the fields of opts[0] too, which nothing has set yet and
+        // nothing reads later.
+        if pos_mem == 0 {
             break;
         }
+        let opt_prev = opts.add(pos_mem as usize);
+        let back_cur: u32 = back_mem;
+        let pos_cur: u32 = cur;
+        cur = pos_mem;
+        back_mem = (*opt_prev).back_prev;
+        pos_mem = (*opt_prev).pos_prev;
+        (*opt_prev).back_prev = back_cur;
+        (*opt_prev).pos_prev = pos_cur;
     }
-    (*coder).opts_current_index = (*opt0).pos_prev;
-    *len_res = (*opt0).pos_prev;
-    *back_res = (*opt0).back_prev;
+    (*coder).opts_current_index = cur;
+    *len_res = cur;
+    *back_res = back_mem;
 }
 #[inline]
 unsafe fn helper1(

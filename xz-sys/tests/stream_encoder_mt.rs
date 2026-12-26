@@ -1,5 +1,6 @@
-//! Reinitialising the threaded encoder while its workers are in any state.
-//! The first three tests are test_stream_encoder_mt.c of xz 5.8.5.
+//! The threaded encoder: reinitialising it while its workers are in any state, and what
+//! the threaded decoder makes of its Blocks. The first three tests are
+//! test_stream_encoder_mt.c of xz 5.8.5.
 #![cfg(all(feature = "parallel", not(target_family = "wasm")))]
 
 mod common;
@@ -175,4 +176,32 @@ fn reinit_after_an_allocation_failure() {
         assert!(failures > 0);
         lzma_end(&mut strm);
     }
+}
+
+#[test]
+fn threaded_decoder_reads_the_blocks_of_the_threaded_encoder() {
+    let mut options = lzma2_options();
+    let filters = filters(&mut options);
+    let input: Vec<u8> = (0..3000u32).flat_map(|n| n.to_le_bytes()).collect();
+    let mut file = vec![0u8; 2 * input.len()];
+    let mut out = vec![0u8; input.len()];
+    unsafe {
+        let mut strm: lzma_stream = mem::zeroed();
+        let encoder = mt(&filters, 2, 4096, 0);
+        assert_eq!(lzma_stream_encoder_mt(&mut strm, &encoder), LZMA_OK);
+        set_buffers(&mut strm, &input, &mut file);
+        assert_eq!(lzma_code(&mut strm, LZMA_FINISH), LZMA_STREAM_END);
+        file.truncate(strm.total_out as usize);
+
+        let mut decoder: lzma_mt = mem::zeroed();
+        decoder.threads = 2;
+        decoder.memlimit_threading = u64::MAX;
+        decoder.memlimit_stop = u64::MAX;
+        assert_eq!(lzma_stream_decoder_mt(&mut strm, &decoder), LZMA_OK);
+        set_buffers(&mut strm, &file, &mut out);
+        assert_eq!(lzma_code(&mut strm, LZMA_FINISH), LZMA_STREAM_END);
+        assert_eq!(strm.total_out as usize, input.len());
+        lzma_end(&mut strm);
+    }
+    assert!(out == input);
 }

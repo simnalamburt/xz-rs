@@ -263,37 +263,7 @@ unsafe fn stream_encoder_init(
     filters: FilterChain<'_>,
     check: lzma_check,
 ) -> lzma_ret {
-    if core::mem::transmute::<
-        Option<
-            unsafe fn(*mut lzma_next_coder, Allocator<'_>, FilterChain<'_>, lzma_check) -> lzma_ret,
-        >,
-        uintptr_t,
-    >(Some(
-        stream_encoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                FilterChain<'_>,
-                lzma_check,
-            ) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<
-            unsafe fn(*mut lzma_next_coder, Allocator<'_>, FilterChain<'_>, lzma_check) -> lzma_ret,
-        >,
-        uintptr_t,
-    >(Some(
-        stream_encoder_init
-            as unsafe fn(
-                *mut lzma_next_coder,
-                Allocator<'_>,
-                FilterChain<'_>,
-                lzma_check,
-            ) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(stream_encoder_init, next, allocator);
     let mut coder: *mut lzma_stream_coder = (*next).coder_as::<lzma_stream_coder>();
     if coder.is_null() {
         coder = crate::common::common::lzma_alloc_object::<lzma_stream_coder>(allocator);

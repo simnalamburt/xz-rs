@@ -123,23 +123,7 @@ pub(crate) unsafe fn lzma_block_encoder_init(
 ) -> lzma_ret {
     let block_ptr: *mut lzma_block = block.as_ptr();
     let block: &lzma_block = &*block_ptr;
-    if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_block>) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        lzma_block_encoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_block>) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_block>) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        lzma_block_encoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, NonNull<lzma_block>) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(lzma_block_encoder_init, next, allocator);
     if block.version > 1 {
         return LZMA_OPTIONS_ERROR;
     }

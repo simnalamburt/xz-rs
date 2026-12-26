@@ -130,6 +130,20 @@ unsafe fn c_mut<'a, T>(ptr: *mut T) -> &'a mut T {
     }
 }
 
+/// Like [`c_ref`], for an object that xz-core keeps. The caller may change it later, and
+/// that would end the borrow of a reference.
+#[inline(always)]
+unsafe fn c_kept<T>(ptr: *const T) -> NonNull<T> {
+    #[cfg(feature = "extra-safety")]
+    {
+        NonNull::new(ptr.cast_mut()).expect("NULL pointer passed to xz-sys")
+    }
+    #[cfg(not(feature = "extra-safety"))]
+    {
+        unsafe { NonNull::new_unchecked(ptr.cast_mut()) }
+    }
+}
+
 #[repr(C)]
 pub struct lzma_options_bcj {
     pub start_offset: u32,
@@ -1435,7 +1449,7 @@ pub unsafe extern "C" fn lzma_index_file_size(i: *const lzma_index) -> lzma_vli 
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_index_iter_init(iter: *mut lzma_index_iter, i: *const lzma_index) {
-    xz_core::common::index::lzma_index_iter_init(c_mut(iter.cast()), c_ref(i.cast()))
+    xz_core::common::index::lzma_index_iter_init(c_mut(iter.cast()), c_kept(i.cast()))
 }
 
 #[unsafe(no_mangle)]

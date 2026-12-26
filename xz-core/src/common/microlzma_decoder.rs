@@ -71,14 +71,7 @@ unsafe fn microlzma_decode(
         let filters: [lzma_filter_info; 2] = [
             lzma_filter_info_s {
                 id: LZMA_FILTER_LZMA1EXT,
-                init: Some(
-                    lzma_lzma_decoder_init
-                        as unsafe fn(
-                            *mut lzma_next_coder,
-                            Allocator<'_>,
-                            CoderChain<'_>,
-                        ) -> lzma_ret,
-                ),
+                init: LZMA1_DECODER_INIT,
                 options: ::core::ptr::addr_of_mut!(options) as *mut c_void,
             },
             lzma_filter_info_s {
@@ -148,23 +141,7 @@ unsafe fn microlzma_decoder_init(
     uncomp_size_is_exact: bool,
     dict_size: u32,
 ) -> lzma_ret {
-    if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u64, bool, u32) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        microlzma_decoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u64, bool, u32) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u64, bool, u32) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        microlzma_decoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u64, bool, u32) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(microlzma_decoder_init, next, allocator);
     let mut coder: *mut lzma_microlzma_coder = (*next).coder_as::<lzma_microlzma_coder>();
     if coder.is_null() {
         coder = crate::alloc::internal_alloc_object::<lzma_microlzma_coder>(allocator);

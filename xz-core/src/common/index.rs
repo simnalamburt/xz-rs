@@ -483,7 +483,12 @@ pub unsafe fn lzma_index_stream_flags(
         return ret;
     }
     let s: *mut index_stream = i.streams.rightmost as *mut index_stream;
-    (*s).stream_flags = *stream_flags;
+    // Not an assignment: the decoders do not initialize the reserved fields.
+    core::ptr::copy_nonoverlapping(
+        stream_flags,
+        ::core::ptr::addr_of_mut!((*s).stream_flags),
+        1,
+    );
     LZMA_OK
 }
 pub unsafe fn lzma_index_stream_padding(i: &mut lzma_index, stream_padding: lzma_vli) -> lzma_ret {
@@ -741,7 +746,12 @@ unsafe fn index_dup_stream(
     }
     (*dest).record_count = (*src).record_count;
     (*dest).index_list_size = (*src).index_list_size;
-    (*dest).stream_flags = (*src).stream_flags;
+    // Not an assignment: only the version is initialized before lzma_index_stream_flags.
+    core::ptr::copy_nonoverlapping(
+        ::core::ptr::addr_of!((*src).stream_flags),
+        ::core::ptr::addr_of_mut!((*dest).stream_flags),
+        1,
+    );
     (*dest).stream_padding = (*src).stream_padding;
     if (*src).groups.leftmost.is_null() {
         return dest;
@@ -892,11 +902,12 @@ unsafe fn iter_set_info(iter: &mut lzma_index_iter) {
     }
 }
 /// # Safety
-/// The iterator keeps `i` as a bare pointer, so `i` must stay live and
-/// unmodified for as long as `iter` is used. The borrow ends when this call
-/// returns; nothing ties the two lifetimes together.
-pub unsafe fn lzma_index_iter_init(iter: &mut lzma_index_iter, i: &lzma_index) {
-    iter.internal[ITER_INDEX as usize].p = (i as *const lzma_index).cast::<c_void>();
+/// The iterator keeps `i`, which must stay live for as long as `iter` is used.
+/// [`lzma_index_append`] may change it in the meantime, and so may [`lzma_index_cat`]
+/// that puts another index at its end. `i` must then not come from a reference, because
+/// the change would end the borrow.
+pub unsafe fn lzma_index_iter_init(iter: &mut lzma_index_iter, i: NonNull<lzma_index>) {
+    iter.internal[ITER_INDEX as usize].p = i.as_ptr().cast_const().cast::<c_void>();
     lzma_index_iter_rewind(iter);
 }
 pub fn lzma_index_iter_rewind(iter: &mut lzma_index_iter) {

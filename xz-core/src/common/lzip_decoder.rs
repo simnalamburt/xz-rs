@@ -164,14 +164,7 @@ unsafe fn lzip_decode(
                 let filters: [lzma_filter_info; 2] = [
                     lzma_filter_info_s {
                         id: LZMA_FILTER_LZMA1,
-                        init: Some(
-                            lzma_lzma_decoder_init
-                                as unsafe fn(
-                                    *mut lzma_next_coder,
-                                    Allocator<'_>,
-                                    CoderChain<'_>,
-                                ) -> lzma_ret,
-                        ),
+                        init: LZMA1_DECODER_INIT,
                         options: ::core::ptr::addr_of_mut!(coder.options) as *mut c_void,
                     },
                     lzma_filter_info_s {
@@ -283,23 +276,7 @@ pub(crate) unsafe fn lzma_lzip_decoder_init(
     memlimit: u64,
     flags: u32,
 ) -> lzma_ret {
-    if core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        lzma_lzip_decoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret,
-    )) != (*next).init
-    {
-        lzma_next_end(next, allocator);
-    }
-    (*next).init = core::mem::transmute::<
-        Option<unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret>,
-        uintptr_t,
-    >(Some(
-        lzma_lzip_decoder_init
-            as unsafe fn(*mut lzma_next_coder, Allocator<'_>, u64, u32) -> lzma_ret,
-    ));
+    lzma_next_coder_init!(lzma_lzip_decoder_init, next, allocator);
     if flags & !(LZMA_SUPPORTED_FLAGS as u32) != 0 {
         return LZMA_OPTIONS_ERROR;
     }

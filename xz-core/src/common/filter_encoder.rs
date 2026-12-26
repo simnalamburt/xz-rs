@@ -30,10 +30,7 @@ pub struct lzma_filter_encoder {
 static encoders: [lzma_filter_encoder; 12] = [
     lzma_filter_encoder {
         id: LZMA_FILTER_LZMA1,
-        init: Some(
-            lzma_lzma_encoder_init
-                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
-        ),
+        init: LZMA1_ENCODER_INIT,
         memusage: Some(lzma_lzma_encoder_memusage as unsafe fn(*const c_void) -> u64),
         block_size: None,
         props_size_get: None,
@@ -42,10 +39,7 @@ static encoders: [lzma_filter_encoder; 12] = [
     },
     lzma_filter_encoder {
         id: LZMA_FILTER_LZMA1EXT,
-        init: Some(
-            lzma_lzma_encoder_init
-                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
-        ),
+        init: LZMA1_ENCODER_INIT,
         memusage: Some(lzma_lzma_encoder_memusage as unsafe fn(*const c_void) -> u64),
         block_size: None,
         props_size_get: None,

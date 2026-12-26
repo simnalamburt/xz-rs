@@ -1086,6 +1086,7 @@ pub(crate) use crate::common::block_encoder::lzma_block_encoder_init;
 pub use crate::common::block_header_decoder::lzma_block_header_decode;
 pub use crate::common::block_header_encoder::{lzma_block_header_encode, lzma_block_header_size};
 pub use crate::common::block_util::lzma_block_unpadded_size;
+pub(crate) use crate::common::common::lzma_next_coder_init;
 #[cfg(feature = "custom_allocator")]
 pub use crate::common::common::{lzma_alloc, lzma_alloc_zero, lzma_free};
 pub use crate::common::common::{
@@ -1136,10 +1137,10 @@ pub use crate::lz::lz_encoder_mf::{lzma_mf_find, lzma_mf_find_raw};
 pub use crate::lzma::fastpos_table::lzma_fastpos;
 pub use crate::lzma::lzma_decoder::lzma_lzma_lclppb_decode;
 pub(crate) use crate::lzma::lzma_decoder::{
-    lzma_lzma_decoder_init, lzma_lzma_decoder_memusage_nocheck,
+    LZMA1_DECODER_INIT, lzma_lzma_decoder_memusage_nocheck,
 };
 pub use crate::lzma::lzma_encoder::lzma_lzma_lclppb_encode;
-pub(crate) use crate::lzma::lzma_encoder::{lzma_lzma_encoder_init, lzma_lzma_encoder_memusage};
+pub(crate) use crate::lzma::lzma_encoder::{LZMA1_ENCODER_INIT, lzma_lzma_encoder_memusage};
 pub use crate::lzma::lzma_encoder_presets::lzma_lzma_preset;
 pub use crate::rangecoder::price_table::lzma_rc_prices;
 pub(crate) use crate::simple::simple_coder::lzma_simple_coder_init;

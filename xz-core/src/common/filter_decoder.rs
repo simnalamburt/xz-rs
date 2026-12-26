@@ -26,10 +26,7 @@ pub struct lzma_filter_decoder {
 static decoders: [lzma_filter_decoder; 12] = [
     lzma_filter_decoder {
         id: LZMA_FILTER_LZMA1,
-        init: Some(
-            lzma_lzma_decoder_init
-                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
-        ),
+        init: LZMA1_DECODER_INIT,
         memusage: Some(lzma_lzma_decoder_memusage as unsafe fn(*const c_void) -> u64),
         props_decode: Some(
             lzma_lzma_props_decode
@@ -38,10 +35,7 @@ static decoders: [lzma_filter_decoder; 12] = [
     },
     lzma_filter_decoder {
         id: LZMA_FILTER_LZMA1EXT,
-        init: Some(
-            lzma_lzma_decoder_init
-                as unsafe fn(*mut lzma_next_coder, Allocator<'_>, CoderChain<'_>) -> lzma_ret,
-        ),
+        init: LZMA1_DECODER_INIT,
         memusage: Some(lzma_lzma_decoder_memusage as unsafe fn(*const c_void) -> u64),
         props_decode: Some(
             lzma_lzma_props_decode
