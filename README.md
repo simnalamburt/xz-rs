@@ -1,6 +1,6 @@
 # xz
 
-[![CI](https://github.com/youknowone/xz-rs/actions/workflows/main.yml/badge.svg)](https://github.com/youknowone/xz-rs/actions/workflows/main.yml)
+[![CI](https://github.com/simnalamburt/xz-rs/actions/workflows/main.yml/badge.svg)](https://github.com/simnalamburt/xz-rs/actions/workflows/main.yml)
 [![Crates.io][crates-badge]][crates-url]
 
 [crates-badge]: https://img.shields.io/crates/v/xz.svg

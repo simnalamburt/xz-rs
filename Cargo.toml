@@ -5,7 +5,7 @@ authors = ["Alex Crichton <alex@alexcrichton.com>", "Portable-Network-Archive De
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["lzma", "xz", "encoding", "wasm"]
-repository = "https://github.com/youknowone/xz-rs"
+repository = "https://github.com/simnalamburt/xz-rs"
 description = """
 Pure Rust xz library providing Read/Write streams as well as low-level
 in-memory encoding/decoding. forked from xz2.
