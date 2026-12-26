@@ -385,15 +385,45 @@ pub fn lzma_lz_decoder_memusage(dictionary_size: size_t) -> u64 {
         .wrapping_add(LZ_DICT_EXTRA as u64)
 }
 
-#[cfg(all(test, target_pointer_width = "32"))]
+// The allocator of Rust refuses such a size by itself, so this needs one that does not.
+#[cfg(all(test, target_pointer_width = "32", feature = "custom_allocator"))]
 mod tests {
     use super::*;
+    use crate::alloc::{lzma_alloc, lzma_free};
     use crate::common::common::{lzma_next_end, lzma_next_filter_init};
     use crate::lzma::lzma_decoder::LZMA1_DECODER_INIT;
     use core::ptr::NonNull;
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Keeps the largest request in the `AtomicUsize` behind `opaque`. It answers NULL to
+    /// those over `isize::MAX`, so that the test never needs 2 GiB.
+    unsafe extern "C" fn recording_alloc(
+        opaque: *mut c_void,
+        nmemb: size_t,
+        size: size_t,
+    ) -> *mut c_void {
+        let size = nmemb.saturating_mul(size);
+        (*opaque.cast::<AtomicUsize>()).fetch_max(size, Ordering::Relaxed);
+        if size > isize::MAX as size_t {
+            return core::ptr::null_mut();
+        }
+        lzma_alloc(size, Allocator::from_c(core::ptr::null()))
+    }
+
+    unsafe extern "C" fn recording_free(_opaque: *mut c_void, ptr: *mut c_void) {
+        lzma_free(ptr, Allocator::from_c(core::ptr::null()))
+    }
 
     #[test]
     fn lz_decoder_init_rejects_dict_larger_than_isize_max() {
+        let largest = AtomicUsize::new(0);
+        let allocator = lzma_allocator {
+            alloc: Some(recording_alloc),
+            free: Some(recording_free),
+            opaque: core::ptr::addr_of!(largest).cast_mut().cast(),
+        };
+        // SAFETY: `allocator` outlives the decoder.
+        let allocator = unsafe { Allocator::from_ptr(NonNull::from(&allocator)) };
         // SAFETY: all fields are integers or pointers.
         let mut options: lzma_options_lzma = unsafe { core::mem::zeroed() };
         options.dict_size = 1 << 31;
@@ -414,11 +444,17 @@ mod tests {
         let ret = unsafe {
             lzma_next_filter_init(
                 &mut next,
-                Allocator::GLOBAL,
+                allocator,
                 CoderChain::from_ptr(NonNull::from(&filters).cast()),
             )
         };
-        unsafe { lzma_next_end(&mut next, Allocator::GLOBAL) };
+        unsafe { lzma_next_end(&mut next, allocator) };
         assert_eq!(ret, LZMA_MEM_ERROR);
+        let largest = largest.into_inner();
+        assert!(largest > 0, "the decoder did not use the allocator");
+        assert!(
+            largest <= isize::MAX as usize,
+            "asked for {largest} bytes, more than isize::MAX"
+        );
     }
 }
