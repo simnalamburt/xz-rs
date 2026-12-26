@@ -125,7 +125,7 @@ impl lzma_lz_decoder {
 unsafe fn lz_decoder_reset(coder: *mut lzma_coder) {
     (*coder).dict.pos = LZ_DICT_INIT_POS as size_t;
     (*coder).dict.full = 0;
-    *(*coder).dict.buf.offset((LZ_DICT_INIT_POS - 1) as isize) = '\0' as i32 as u8;
+    *(*coder).dict.buf.add((LZ_DICT_INIT_POS - 1) as size_t) = '\0' as i32 as u8;
     (*coder).dict.has_wrapped = false;
     (*coder).dict.need_reset = false;
 }
@@ -146,8 +146,8 @@ unsafe fn decode_buffer(
                 (*coder)
                     .dict
                     .buf
-                    .add((*coder).dict.size)
-                    .offset(-(LZ_DICT_REPEAT_MAX as isize)) as *const u8,
+                    .add((*coder).dict.size - LZ_DICT_REPEAT_MAX as size_t)
+                    as *const u8,
                 (*coder).dict.buf as *mut u8,
                 LZ_DICT_REPEAT_MAX as size_t,
             );
@@ -303,10 +303,10 @@ pub unsafe fn lzma_lz_decoder_init(
         lz_options.dict_size = 4096;
     }
     if lz_options.dict_size
-        > (SIZE_MAX as size_t)
-            .wrapping_sub(15)
-            .wrapping_sub((2 * LZ_DICT_REPEAT_MAX) as size_t)
-            .wrapping_sub(LZ_DICT_EXTRA as size_t)
+        > (isize::MAX as size_t)
+            .saturating_sub(15)
+            .saturating_sub((2 * LZ_DICT_REPEAT_MAX) as size_t)
+            .saturating_sub(LZ_DICT_EXTRA as size_t)
     {
         return LZMA_MEM_ERROR;
     }
@@ -383,4 +383,42 @@ pub fn lzma_lz_decoder_memusage(dictionary_size: size_t) -> u64 {
         .wrapping_add(dictionary_size as u64)
         .wrapping_add((2 * LZ_DICT_REPEAT_MAX) as u64)
         .wrapping_add(LZ_DICT_EXTRA as u64)
+}
+
+#[cfg(all(test, target_pointer_width = "32"))]
+mod tests {
+    use super::*;
+    use crate::common::common::{lzma_next_end, lzma_next_filter_init};
+    use crate::lzma::lzma_decoder::LZMA1_DECODER_INIT;
+    use core::ptr::NonNull;
+
+    #[test]
+    fn lz_decoder_init_rejects_dict_larger_than_isize_max() {
+        // SAFETY: all fields are integers or pointers.
+        let mut options: lzma_options_lzma = unsafe { core::mem::zeroed() };
+        options.dict_size = 1 << 31;
+        let filters = [
+            lzma_filter_info {
+                id: LZMA_FILTER_LZMA1,
+                init: LZMA1_DECODER_INIT,
+                options: core::ptr::addr_of_mut!(options).cast(),
+            },
+            lzma_filter_info {
+                id: 0,
+                init: None,
+                options: core::ptr::null_mut(),
+            },
+        ];
+        let mut next = LZMA_NEXT_CODER_INIT;
+
+        let ret = unsafe {
+            lzma_next_filter_init(
+                &mut next,
+                Allocator::GLOBAL,
+                CoderChain::from_ptr(NonNull::from(&filters).cast()),
+            )
+        };
+        unsafe { lzma_next_end(&mut next, Allocator::GLOBAL) };
+        assert_eq!(ret, LZMA_MEM_ERROR);
+    }
 }
