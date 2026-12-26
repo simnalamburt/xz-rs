@@ -1,12 +1,11 @@
 [package]
 name = "xz"
-version = "0.4.6-rc.0"
+version = "0.4.6-rc.1"
 authors = ["Alex Crichton <alex@alexcrichton.com>", "Portable-Network-Archive Developers"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["lzma", "xz", "encoding", "wasm"]
 repository = "https://github.com/youknowone/xz-rs"
-homepage = "https://github.com/youknowone/xz-rs"
 description = """
 Pure Rust xz library providing Read/Write streams as well as low-level
 in-memory encoding/decoding. forked from xz2.
@@ -14,15 +13,16 @@ in-memory encoding/decoding. forked from xz2.
 categories = ["compression", "api-bindings"]
 edition = "2021"
 rust-version = "1.88"
-exclude = [".github/"]
+# vendor/xz is a submodule, which cargo packages if it is checked out.
+exclude = [".github/", "vendor/"]
 
 [workspace]
 members = ["systest", "xz-core", "xz-sys", "perf-probe"]
 exclude = ["fuzz"]
 
 [dependencies]
-xz-core = { path = "xz-core", version = "0.1.0-rc.0", optional = true }
-xz-sys = { path = "xz-sys", version = "0.4.6-rc.0", optional = true }
+xz-core = { path = "xz-core", version = "0.1.0-rc.1", optional = true }
+xz-sys = { path = "xz-sys", version = "0.4.6-rc.1", optional = true }
 liblzma-sys = { version = "=0.4.11", optional = true, default-features = false }
 num_cpus = { version = "1.16.0", optional = true }
 criterion = { version = "0.5", features = ["html_reports"], optional = true }

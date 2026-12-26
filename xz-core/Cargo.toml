@@ -1,8 +1,9 @@
 [package]
 name = "xz-core"
-version = "0.1.0-rc.0"
+version = "0.1.0-rc.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/youknowone/xz-rs"
 description = "Pure Rust implementation of liblzma (transpiled from C via c2rust)"
 
 [features]
