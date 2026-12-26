@@ -124,6 +124,15 @@ pub(crate) mod sys {
         unsafe { xz_core::common::filter_decoder::lzma_raw_decoder(strm, chain(filters)) }
     }
 
+    pub(crate) unsafe fn lzma_filters_free(filters: *mut lzma_filter, allocator: Allocator<'_>) {
+        unsafe {
+            xz_core::common::filter_common::lzma_filters_free(
+                NonNull::new_unchecked(filters),
+                allocator,
+            )
+        }
+    }
+
     #[cfg(feature = "parallel")]
     pub(crate) unsafe fn lzma_mt_block_size(filters: *const lzma_filter) -> u64 {
         unsafe { xz_core::common::filter_encoder::lzma_mt_block_size(chain(filters)) }
@@ -395,10 +404,7 @@ pub fn uncompressed_size<R: Read + Seek>(mut source: R) -> io::Result<u64> {
         let ret = sys::lzma_stream_footer_decode(lzma_stream_flags.assume_init_mut(), &footer);
 
         if ret != sys::LZMA_OK {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
-                "Failed to parse lzma footer",
-            ));
+            return Err(io::Error::other("Failed to parse lzma footer"));
         }
 
         lzma_stream_flags.assume_init()
@@ -408,14 +414,14 @@ pub fn uncompressed_size<R: Read + Seek>(mut source: R) -> io::Result<u64> {
     // of truncating.
     let index_plus_footer =
         usize::try_from(sys::LZMA_STREAM_HEADER_SIZE as u64 + lzma_stream_flags.backward_size)
-            .map_err(|_| io::Error::new(io::ErrorKind::Other, "lzma index too large"))?;
+            .map_err(|_| io::Error::other("lzma index too large"))?;
 
     source.seek(io::SeekFrom::End(0 - index_plus_footer as i64))?;
 
-    let buf = source
-        .bytes()
-        .take(index_plus_footer)
-        .collect::<io::Result<Vec<u8>>>()?;
+    let mut buf = Vec::new();
+    source
+        .take(index_plus_footer as u64)
+        .read_to_end(&mut buf)?;
 
     let uncompressed_size = unsafe {
         let mut i: *mut sys::lzma_index = std::ptr::null_mut();
@@ -431,10 +437,7 @@ pub fn uncompressed_size<R: Read + Seek>(mut source: R) -> io::Result<u64> {
         );
 
         if ret != sys::LZMA_OK {
-            return Err(io::Error::new(
-                io::ErrorKind::Other,
-                "Failed to parse lzma footer",
-            ));
+            return Err(io::Error::other("Failed to parse lzma footer"));
         }
 
         let uncompressed_size = sys::lzma_index_uncompressed_size(i.as_ref().unwrap());

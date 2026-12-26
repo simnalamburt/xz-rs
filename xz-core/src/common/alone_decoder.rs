@@ -129,22 +129,6 @@ unsafe fn alone_decode(
 unsafe fn alone_decoder_end(coder: &mut lzma_alone_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.next), allocator);
 }
-unsafe fn alone_decoder_memconfig(
-    coder: &mut lzma_alone_coder,
-    memusage: *mut u64,
-    old_memlimit: *mut u64,
-    new_memlimit: u64,
-) -> lzma_ret {
-    *memusage = coder.memusage;
-    *old_memlimit = coder.memlimit;
-    if new_memlimit != 0 {
-        if new_memlimit < coder.memusage {
-            return LZMA_MEMLIMIT_ERROR;
-        }
-        coder.memlimit = new_memlimit;
-    }
-    LZMA_OK
-}
 pub(crate) unsafe fn lzma_alone_decoder_init(
     next: *mut lzma_next_coder,
     allocator: Allocator<'_>,
@@ -196,18 +180,11 @@ impl NextCoder for lzma_alone_coder {
     unsafe fn end(&mut self, allocator: Allocator<'_>) {
         alone_decoder_end(self, allocator)
     }
-    unsafe fn memconfig(
-        &mut self,
-        memusage: *mut u64,
-        old_memlimit: *mut u64,
-        new_memlimit: u64,
-    ) -> Option<lzma_ret> {
-        Some(alone_decoder_memconfig(
-            self,
-            memusage,
-            old_memlimit,
-            new_memlimit,
-        ))
+    unsafe fn memusage(&self) -> Option<(u64, u64)> {
+        Some((self.memusage, self.memlimit))
+    }
+    unsafe fn set_memlimit(&mut self, memlimit: u64) {
+        self.memlimit = memlimit;
     }
 }
 pub unsafe fn lzma_alone_decoder(strm: &mut lzma_stream, memlimit: u64) -> lzma_ret {

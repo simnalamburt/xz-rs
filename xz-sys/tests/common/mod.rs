@@ -2,23 +2,23 @@
 use std::alloc::{Layout, alloc, dealloc};
 use std::ffi::c_void;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use xz_sys::lzma_allocator;
 
 /// Allocates `left` more times, then answers NULL.
 pub struct Limited {
-    pub left: AtomicUsize,
+    left: Mutex<usize>,
 }
 
 impl Limited {
     pub fn new() -> Self {
         Self {
-            left: AtomicUsize::new(usize::MAX),
+            left: Mutex::new(usize::MAX),
         }
     }
     pub fn set(&self, left: usize) {
-        self.left.store(left, Ordering::Relaxed);
+        *self.left.lock().unwrap() = left;
     }
     /// `self` must outlive every use of the result.
     pub fn allocator(&self) -> lzma_allocator {
@@ -34,12 +34,12 @@ const HEADER: usize = 16;
 
 unsafe extern "C" fn limited_alloc(opaque: *mut c_void, nmemb: usize, size: usize) -> *mut c_void {
     let limited = unsafe { &*opaque.cast::<Limited>() };
-    if limited
-        .left
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-        .is_err()
     {
-        return ptr::null_mut();
+        let mut left = limited.left.lock().unwrap();
+        if *left == 0 {
+            return ptr::null_mut();
+        }
+        *left -= 1;
     }
     let size = nmemb * size + HEADER;
     unsafe {

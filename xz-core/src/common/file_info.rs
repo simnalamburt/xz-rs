@@ -404,12 +404,8 @@ unsafe fn file_info_decode(
         }
     }
 }
-unsafe fn file_info_decoder_memconfig(
-    coder: &mut lzma_file_info_coder,
-    memusage: *mut u64,
-    old_memlimit: *mut u64,
-    new_memlimit: u64,
-) -> lzma_ret {
+/// Memory used by what is in `combined_index`, and by the current Index.
+unsafe fn file_info_decoder_memusage(coder: &lzma_file_info_coder) -> Option<(u64, u64)> {
     let mut combined_index_memusage: u64 = 0;
     let mut this_index_memusage: u64 = 0;
     if !coder.combined_index.is_null() {
@@ -418,46 +414,9 @@ unsafe fn file_info_decoder_memconfig(
     if !(*coder.this_index).is_null() {
         this_index_memusage = lzma_index_memused(c_ref(*coder.this_index));
     } else if coder.sequence == SEQ_INDEX_DECODE {
-        let mut dummy: u64 = 0;
-        if coder.index_decoder.memconfig(
-            ::core::ptr::addr_of_mut!(this_index_memusage),
-            ::core::ptr::addr_of_mut!(dummy),
-            0,
-        ) != Some(LZMA_OK)
-        {
-            return LZMA_PROG_ERROR;
-        }
+        (this_index_memusage, _) = coder.index_decoder.memusage()?;
     }
-    // One is limited by what could be allocated and the other by Backward Size, so
-    // the sum shouldn't overflow.
-    let Some(sum) = combined_index_memusage.checked_add(this_index_memusage) else {
-        return LZMA_PROG_ERROR;
-    };
-    *memusage = sum;
-    if *memusage == 0 {
-        *memusage = lzma_index_memusage(1, 0);
-    }
-    *old_memlimit = coder.memlimit;
-    if new_memlimit != 0 {
-        if new_memlimit < *memusage {
-            return LZMA_MEMLIMIT_ERROR;
-        }
-        if (*coder.this_index).is_null() && coder.sequence == SEQ_INDEX_DECODE {
-            let idec_new_memlimit: u64 = new_memlimit - combined_index_memusage;
-            let mut dummy1: u64 = 0;
-            let mut dummy2: u64 = 0;
-            if coder.index_decoder.memconfig(
-                ::core::ptr::addr_of_mut!(dummy1),
-                ::core::ptr::addr_of_mut!(dummy2),
-                idec_new_memlimit,
-            ) != Some(LZMA_OK)
-            {
-                return LZMA_PROG_ERROR;
-            }
-        }
-        coder.memlimit = new_memlimit;
-    }
-    LZMA_OK
+    Some((combined_index_memusage, this_index_memusage))
 }
 unsafe fn file_info_decoder_end(coder: &mut lzma_file_info_coder, allocator: Allocator<'_>) {
     lzma_next_end(::core::ptr::addr_of_mut!(coder.index_decoder), allocator);
@@ -536,18 +495,23 @@ impl NextCoder for lzma_file_info_coder {
     unsafe fn end(&mut self, allocator: Allocator<'_>) {
         file_info_decoder_end(self, allocator)
     }
-    unsafe fn memconfig(
-        &mut self,
-        memusage: *mut u64,
-        old_memlimit: *mut u64,
-        new_memlimit: u64,
-    ) -> Option<lzma_ret> {
-        Some(file_info_decoder_memconfig(
-            self,
-            memusage,
-            old_memlimit,
-            new_memlimit,
-        ))
+    unsafe fn memusage(&self) -> Option<(u64, u64)> {
+        let (combined_index, this_index) = file_info_decoder_memusage(self)?;
+        // One is limited by what could be allocated and the other by Backward Size, so
+        // the sum shouldn't overflow.
+        let mut memusage: u64 = combined_index.checked_add(this_index)?;
+        if memusage == 0 {
+            memusage = lzma_index_memusage(1, 0);
+        }
+        Some((memusage, self.memlimit))
+    }
+    unsafe fn set_memlimit(&mut self, memlimit: u64) {
+        if (*self.this_index).is_null() && self.sequence == SEQ_INDEX_DECODE {
+            if let Some((combined_index, _)) = file_info_decoder_memusage(self) {
+                self.index_decoder.set_memlimit(memlimit - combined_index);
+            }
+        }
+        self.memlimit = memlimit;
     }
 }
 /// `dest_index` is a pointer because the coder keeps it for later `lzma_code` calls: it

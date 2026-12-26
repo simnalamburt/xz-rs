@@ -282,22 +282,6 @@ unsafe fn stream_decoder_end(coder: &mut lzma_stream_coder, allocator: Allocator
 unsafe fn stream_decoder_get_check(coder: &lzma_stream_coder) -> lzma_check {
     coder.stream_flags.check
 }
-unsafe fn stream_decoder_memconfig(
-    coder: &mut lzma_stream_coder,
-    memusage: *mut u64,
-    old_memlimit: *mut u64,
-    new_memlimit: u64,
-) -> lzma_ret {
-    *memusage = coder.memusage;
-    *old_memlimit = coder.memlimit;
-    if new_memlimit != 0 {
-        if new_memlimit < coder.memusage {
-            return LZMA_MEMLIMIT_ERROR;
-        }
-        coder.memlimit = new_memlimit;
-    }
-    LZMA_OK
-}
 pub(crate) unsafe fn lzma_stream_decoder_init(
     next: *mut lzma_next_coder,
     allocator: Allocator<'_>,
@@ -362,18 +346,11 @@ impl NextCoder for lzma_stream_coder {
     unsafe fn get_check(&self) -> Option<lzma_check> {
         Some(stream_decoder_get_check(self))
     }
-    unsafe fn memconfig(
-        &mut self,
-        memusage: *mut u64,
-        old_memlimit: *mut u64,
-        new_memlimit: u64,
-    ) -> Option<lzma_ret> {
-        Some(stream_decoder_memconfig(
-            self,
-            memusage,
-            old_memlimit,
-            new_memlimit,
-        ))
+    unsafe fn memusage(&self) -> Option<(u64, u64)> {
+        Some((self.memusage, self.memlimit))
+    }
+    unsafe fn set_memlimit(&mut self, memlimit: u64) {
+        self.memlimit = memlimit;
     }
 }
 pub unsafe fn lzma_stream_decoder(strm: &mut lzma_stream, memlimit: u64, flags: u32) -> lzma_ret {

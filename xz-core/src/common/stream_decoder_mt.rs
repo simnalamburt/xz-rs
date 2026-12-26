@@ -1318,48 +1318,23 @@ unsafe fn stream_decoder_mt_end(coder: &mut lzma_stream_coder, allocator: Alloca
 unsafe fn stream_decoder_mt_get_check(coder: &lzma_stream_coder) -> lzma_check {
     coder.stream_flags.check
 }
-unsafe fn stream_decoder_mt_memconfig(
-    coder: &mut lzma_stream_coder,
-    memusage: *mut u64,
-    old_memlimit: *mut u64,
-    new_memlimit: u64,
-) -> lzma_ret {
-    let mut mythread_i_1829: c_uint = 0;
-    while if mythread_i_1829 != 0 {
-        mythread_mutex_unlock(::core::ptr::addr_of_mut!((*coder.shared).mutex));
-        0
-    } else {
-        mythread_mutex_lock(::core::ptr::addr_of_mut!((*coder.shared).mutex));
-        1
-    } != 0
-    {
-        let mut mythread_j_1829: c_uint = 0;
-        while mythread_j_1829 == 0 {
-            *memusage = coder.mem_direct_mode
-                + (*coder.shared).mem_in_use
-                + (*coder.shared).mem_cached
-                + coder.outq.mem_allocated;
-            mythread_j_1829 = 1;
-        }
-        mythread_i_1829 = 1;
-    }
+unsafe fn stream_decoder_mt_memusage(coder: &lzma_stream_coder) -> u64 {
+    mythread_mutex_lock(::core::ptr::addr_of_mut!((*coder.shared).mutex));
+    let mut memusage: u64 = coder.mem_direct_mode
+        + (*coder.shared).mem_in_use
+        + (*coder.shared).mem_cached
+        + coder.outq.mem_allocated;
+    mythread_mutex_unlock(::core::ptr::addr_of_mut!((*coder.shared).mutex));
     // If the next Block needs more than memlimit_stop, decoding stops here. The
     // application has to learn how much that is, and must not set a new limit that
     // is still too low.
-    if coder.sequence == SEQ_BLOCK_INIT && *memusage < coder.mem_next_filters {
-        *memusage = coder.mem_next_filters;
+    if coder.sequence == SEQ_BLOCK_INIT && memusage < coder.mem_next_filters {
+        memusage = coder.mem_next_filters;
     }
-    if *memusage < LZMA_MEMUSAGE_BASE {
-        *memusage = LZMA_MEMUSAGE_BASE;
+    if memusage < LZMA_MEMUSAGE_BASE {
+        memusage = LZMA_MEMUSAGE_BASE;
     }
-    *old_memlimit = coder.memlimit_stop;
-    if new_memlimit != 0 {
-        if new_memlimit < *memusage {
-            return LZMA_MEMLIMIT_ERROR;
-        }
-        coder.memlimit_stop = new_memlimit;
-    }
-    LZMA_OK
+    memusage
 }
 unsafe fn stream_decoder_mt_get_progress(
     coder: &mut lzma_stream_coder,
@@ -1542,18 +1517,11 @@ impl NextCoder for lzma_stream_coder {
     unsafe fn get_check(&self) -> Option<lzma_check> {
         Some(stream_decoder_mt_get_check(self))
     }
-    unsafe fn memconfig(
-        &mut self,
-        memusage: *mut u64,
-        old_memlimit: *mut u64,
-        new_memlimit: u64,
-    ) -> Option<lzma_ret> {
-        Some(stream_decoder_mt_memconfig(
-            self,
-            memusage,
-            old_memlimit,
-            new_memlimit,
-        ))
+    unsafe fn memusage(&self) -> Option<(u64, u64)> {
+        Some((stream_decoder_mt_memusage(self), self.memlimit_stop))
+    }
+    unsafe fn set_memlimit(&mut self, memlimit: u64) {
+        self.memlimit_stop = memlimit;
     }
     unsafe fn get_progress(&mut self) -> Option<(u64, u64)> {
         let mut progress_in = 0;

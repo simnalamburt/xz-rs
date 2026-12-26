@@ -44,14 +44,13 @@ pub trait NextCoder {
     unsafe fn get_check(&self) -> Option<lzma_check> {
         None
     }
-    unsafe fn memconfig(
-        &mut self,
-        _memusage: *mut u64,
-        _old_memlimit: *mut u64,
-        _new_memlimit: u64,
-    ) -> Option<lzma_ret> {
+    /// How much memory is used and the limit, if the coder has one. It takes `&self`
+    /// because an application may ask from several threads at once.
+    unsafe fn memusage(&self) -> Option<(u64, u64)> {
         None
     }
+    /// `memlimit` is not below what [`memusage`](Self::memusage) returns.
+    unsafe fn set_memlimit(&mut self, _memlimit: u64) {}
     /// Whether [`update`](Self::update) is implemented. `lzma_filters_update`
     /// answers a coder that cannot be updated before it validates the filters.
     fn can_update(&self) -> bool {
@@ -135,15 +134,13 @@ impl lzma_next_coder_s {
     pub unsafe fn get_check(&self) -> Option<lzma_check> {
         self.coder?.as_ref().get_check()
     }
-    pub unsafe fn memconfig(
-        &mut self,
-        memusage: *mut u64,
-        old_memlimit: *mut u64,
-        new_memlimit: u64,
-    ) -> Option<lzma_ret> {
-        self.coder?
-            .as_mut()
-            .memconfig(memusage, old_memlimit, new_memlimit)
+    pub unsafe fn memusage(&self) -> Option<(u64, u64)> {
+        self.coder?.as_ref().memusage()
+    }
+    pub unsafe fn set_memlimit(&mut self, memlimit: u64) {
+        if let Some(mut coder) = self.coder {
+            coder.as_mut().set_memlimit(memlimit);
+        }
     }
     pub fn can_update(&self) -> bool {
         self.coder

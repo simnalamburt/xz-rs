@@ -221,23 +221,6 @@ unsafe fn index_decoder_end(coder: &mut lzma_index_coder, allocator: Allocator<'
         lzma_index_end(index, allocator);
     }
 }
-unsafe fn index_decoder_memconfig(
-    coder: &mut lzma_index_coder,
-    memusage: *mut u64,
-    old_memlimit: *mut u64,
-    new_memlimit: u64,
-) -> lzma_ret {
-    // This doesn't include the decoder itself, only the resulting lzma_index.
-    *memusage = coder.memused;
-    *old_memlimit = coder.memlimit;
-    if new_memlimit != 0 {
-        if new_memlimit < *memusage {
-            return LZMA_MEMLIMIT_ERROR;
-        }
-        coder.memlimit = new_memlimit;
-    }
-    LZMA_OK
-}
 unsafe fn index_decoder_reset(
     coder: *mut lzma_index_coder,
     allocator: Allocator<'_>,
@@ -303,18 +286,12 @@ impl NextCoder for lzma_index_coder {
     unsafe fn end(&mut self, allocator: Allocator<'_>) {
         index_decoder_end(self, allocator)
     }
-    unsafe fn memconfig(
-        &mut self,
-        memusage: *mut u64,
-        old_memlimit: *mut u64,
-        new_memlimit: u64,
-    ) -> Option<lzma_ret> {
-        Some(index_decoder_memconfig(
-            self,
-            memusage,
-            old_memlimit,
-            new_memlimit,
-        ))
+    unsafe fn memusage(&self) -> Option<(u64, u64)> {
+        // This doesn't include the decoder itself, only the resulting lzma_index.
+        Some((self.memused, self.memlimit))
+    }
+    unsafe fn set_memlimit(&mut self, memlimit: u64) {
+        self.memlimit = memlimit;
     }
 }
 /// `i` is a pointer because the coder keeps it for later `lzma_code` calls: it

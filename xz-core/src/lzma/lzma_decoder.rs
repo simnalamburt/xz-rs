@@ -2,9 +2,9 @@ use crate::common::filter_chain::CoderChain;
 use crate::lz::lz_decoder::{lzma_lz_decoder_init, lzma_lz_decoder_memusage, lzma_lz_options};
 use crate::types::*;
 #[cfg(all(target_arch = "x86", target_feature = "sse2"))]
-use core::arch::x86::{__m128i, _mm_loadu_si128, _mm_storeu_si128};
+use core::arch::x86::__m128i;
 #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
-use core::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_storeu_si128};
+use core::arch::x86_64::__m128i;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_lzma1_decoder {
@@ -185,14 +185,20 @@ unsafe fn dict_repeat(dict: *mut lzma_dict, distance: u32, len: *mut u32) -> boo
         ))]
         {
             const _: () = assert!(crate::lz::lz_decoder::LZ_DICT_EXTRA == 32);
+            // What is copied beyond `left` may not be initialized yet.
+            type Vector = core::mem::MaybeUninit<__m128i>;
             let mut pos: size_t = (*dict).pos;
             (*dict).pos = (*dict).pos.wrapping_add(left as size_t);
             loop {
-                let x0 = _mm_loadu_si128((*dict).buf.add(back) as *const __m128i);
-                let x1 = _mm_loadu_si128((*dict).buf.add(back + 16) as *const __m128i);
+                let x0 = (*dict).buf.add(back).cast::<Vector>().read_unaligned();
+                let x1 = (*dict).buf.add(back + 16).cast::<Vector>().read_unaligned();
                 back = back.wrapping_add(32);
-                _mm_storeu_si128((*dict).buf.add(pos) as *mut __m128i, x0);
-                _mm_storeu_si128((*dict).buf.add(pos + 16) as *mut __m128i, x1);
+                (*dict).buf.add(pos).cast::<Vector>().write_unaligned(x0);
+                (*dict)
+                    .buf
+                    .add(pos + 16)
+                    .cast::<Vector>()
+                    .write_unaligned(x1);
                 pos = pos.wrapping_add(32);
                 if pos >= (*dict).pos {
                     break;

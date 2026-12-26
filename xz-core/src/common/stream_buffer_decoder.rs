@@ -46,8 +46,9 @@ pub unsafe fn lzma_stream_buffer_decode(
                     ret = LZMA_BUF_ERROR;
                 }
             } else if ret == LZMA_MEMLIMIT_ERROR {
-                let mut memusage: u64 = 0;
-                stream_decoder.memconfig(memlimit, ::core::ptr::addr_of_mut!(memusage), 0);
+                if let Some((memusage, _)) = stream_decoder.memusage() {
+                    *memlimit = memusage;
+                }
             }
             *in_pos = in_start;
             *out_pos = out_start;
