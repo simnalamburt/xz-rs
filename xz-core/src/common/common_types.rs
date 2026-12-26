@@ -95,6 +95,10 @@ pub const LZMA_NEXT_CODER_INIT: lzma_next_coder = lzma_next_coder_s {
     init: 0,
 };
 
+// `dyn NextCoder` has neither, and `lzma_stream` of liblzma-sys has both.
+impl core::panic::UnwindSafe for lzma_next_coder_s {}
+impl core::panic::RefUnwindSafe for lzma_next_coder_s {}
+
 impl lzma_next_coder_s {
     /// The state as the type the init function identified by `init` allocated,
     /// or null when there is none. Callers compare `init` first.
