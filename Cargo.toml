@@ -6,7 +6,6 @@ license = "MIT OR Apache-2.0"
 readme = "README.md"
 keywords = ["lzma", "xz", "encoding", "wasm"]
 repository = "https://github.com/youknowone/xz-rs"
-homepage = "https://github.com/youknowone/xz-rs"
 description = """
 Pure Rust xz library providing Read/Write streams as well as low-level
 in-memory encoding/decoding. forked from xz2.
@@ -14,7 +13,8 @@ in-memory encoding/decoding. forked from xz2.
 categories = ["compression", "api-bindings"]
 edition = "2021"
 rust-version = "1.88"
-exclude = [".github/"]
+# vendor/xz is a submodule, which cargo packages if it is checked out.
+exclude = [".github/", "vendor/"]
 
 [workspace]
 members = ["systest", "xz-core", "xz-sys", "perf-probe"]
