@@ -124,6 +124,15 @@ pub(crate) mod sys {
         unsafe { xz_core::common::filter_decoder::lzma_raw_decoder(strm, chain(filters)) }
     }
 
+    pub(crate) unsafe fn lzma_filters_free(filters: *mut lzma_filter, allocator: Allocator<'_>) {
+        unsafe {
+            xz_core::common::filter_common::lzma_filters_free(
+                NonNull::new_unchecked(filters),
+                allocator,
+            )
+        }
+    }
+
     #[cfg(feature = "parallel")]
     pub(crate) unsafe fn lzma_mt_block_size(filters: *const lzma_filter) -> u64 {
         unsafe { xz_core::common::filter_encoder::lzma_mt_block_size(chain(filters)) }

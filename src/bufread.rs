@@ -283,7 +283,8 @@ impl<R: BufRead> Read for XzDecoder<R> {
                     "premature eof",
                 ));
             }
-            if consumed == 0 {
+            // The same can happen before EOF, while every worker is busy.
+            if status == Status::MemNeeded {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "corrupt xz stream",
@@ -357,5 +358,43 @@ mod tests {
         let nb_read = decoder_reader.read_to_end(&mut remaining_data).unwrap();
         assert_eq!(nb_read, ADDITIONAL_SIZE);
         assert_eq!(remaining_data, &additional_data[..]);
+    }
+
+    // With a timeout, the decoder returns early while its workers are busy. If it had no
+    // room for input either, that was reported as a corrupt file.
+    #[test]
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    fn parallel_decoder_with_a_timeout() {
+        let mut x = 1u32;
+        let data: Vec<u8> = std::iter::repeat_with(|| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            (x >> 28) as u8
+        })
+        .take(4 << 20)
+        .collect();
+        let encoder = MtStreamBuilder::new()
+            .threads(4)
+            .preset(0)
+            .block_size(1 << 20)
+            .encoder()
+            .unwrap();
+        let mut file = Vec::new();
+        XzEncoder::new_stream(&data[..], encoder)
+            .read_to_end(&mut file)
+            .unwrap();
+        for threads in [1, 2, 4] {
+            let decoder = MtStreamBuilder::new()
+                .threads(threads)
+                .timeout_ms(1)
+                .memlimit_threading(u64::MAX)
+                .memlimit_stop(u64::MAX)
+                .decoder()
+                .unwrap();
+            let mut out = Vec::new();
+            XzDecoder::new_stream(&file[..], decoder)
+                .read_to_end(&mut out)
+                .unwrap();
+            assert!(out == data);
+        }
     }
 }

@@ -1364,6 +1364,26 @@ impl fmt::Display for Error {
     }
 }
 
+impl Drop for Filters {
+    #[inline]
+    fn drop(&mut self) {
+        // `lzma_opts` owns the options that lzma1() and lzma2() were given. All others come
+        // from lzma_properties_decode.
+        for filter in &self.inner {
+            let options = filter.options.cast_const().cast::<sys::lzma_options_lzma>();
+            if options.is_null() || self.lzma_opts.iter().any(|o| std::ptr::eq(o, options)) {
+                continue;
+            }
+            let end = sys::lzma_filter {
+                id: sys::LZMA_VLI_UNKNOWN,
+                options: std::ptr::null_mut(),
+            };
+            let mut chain = [*filter, end];
+            unsafe { sys::lzma_filters_free(chain.as_mut_ptr(), sys::DEFAULT_ALLOCATOR) };
+        }
+    }
+}
+
 impl Drop for Stream {
     #[inline]
     fn drop(&mut self) {
