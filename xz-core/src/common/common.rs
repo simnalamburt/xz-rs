@@ -324,61 +324,25 @@ pub unsafe fn lzma_get_check(strm: &lzma_stream) -> lzma_check {
             .unwrap_or(LZMA_CHECK_NONE)
     }
 }
+unsafe fn memusage_and_limit(strm: &lzma_stream) -> Option<(u64, u64)> {
+    unsafe { (*strm).internal.as_ref()?.next.memusage() }
+}
 pub unsafe fn lzma_memusage(strm: &lzma_stream) -> u64 {
-    unsafe {
-        let mut memusage: u64 = 0;
-        let mut old_memlimit: u64 = 0;
-        if (*strm).internal.is_null() {
-            return 0;
-        }
-        let Some(ret) = (*(*strm).internal).next.memconfig(
-            ::core::ptr::addr_of_mut!(memusage),
-            ::core::ptr::addr_of_mut!(old_memlimit),
-            0,
-        ) else {
-            return 0;
-        };
-        if ret != LZMA_OK {
-            return 0;
-        }
-        memusage
-    }
+    unsafe { memusage_and_limit(strm) }.map_or(0, |(memusage, _)| memusage)
 }
 pub unsafe fn lzma_memlimit_get(strm: &lzma_stream) -> u64 {
-    unsafe {
-        let mut old_memlimit: u64 = 0;
-        let mut memusage: u64 = 0;
-        if (*strm).internal.is_null() {
-            return 0;
-        }
-        let Some(ret) = (*(*strm).internal).next.memconfig(
-            ::core::ptr::addr_of_mut!(memusage),
-            ::core::ptr::addr_of_mut!(old_memlimit),
-            0,
-        ) else {
-            return 0;
-        };
-        if ret != LZMA_OK {
-            return 0;
-        }
-        old_memlimit
-    }
+    unsafe { memusage_and_limit(strm) }.map_or(0, |(_, memlimit)| memlimit)
 }
 pub unsafe fn lzma_memlimit_set(strm: &mut lzma_stream, mut new_memlimit: u64) -> lzma_ret {
-    let mut old_memlimit: u64 = 0;
-    let mut memusage: u64 = 0;
-    if (*strm).internal.is_null() {
-        return LZMA_PROG_ERROR;
-    }
     if new_memlimit == 0 {
         new_memlimit = 1;
     }
-    let Some(ret) = (*(*strm).internal).next.memconfig(
-        ::core::ptr::addr_of_mut!(memusage),
-        ::core::ptr::addr_of_mut!(old_memlimit),
-        new_memlimit,
-    ) else {
+    let Some((memusage, _)) = memusage_and_limit(strm) else {
         return LZMA_PROG_ERROR;
     };
-    ret
+    if new_memlimit < memusage {
+        return LZMA_MEMLIMIT_ERROR;
+    }
+    (*(*strm).internal).next.set_memlimit(new_memlimit);
+    LZMA_OK
 }

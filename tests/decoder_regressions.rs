@@ -80,3 +80,16 @@ fn auto_decoder_accepts_lzip_streams() {
     assert_eq!(auto, direct);
     assert!(!auto.is_empty());
 }
+
+// `Stream` is `Sync`. Each call made an exclusive reference to the decoder, which is
+// undefined behavior if two do so at once. Only Miri can tell.
+#[test]
+#[cfg(not(target_family = "wasm"))]
+fn memlimit_from_two_threads() {
+    let stream = xz::stream::Stream::new_auto_decoder(1 << 20, 0).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| assert_eq!(stream.memlimit(), 1 << 20));
+        }
+    });
+}
