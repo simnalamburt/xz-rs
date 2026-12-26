@@ -1392,3 +1392,18 @@ impl Drop for Stream {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{RefUnwindSafe, UnwindSafe};
+
+    // liblzma has these, so code that gives a stream to `catch_unwind` compiles with it.
+    #[test]
+    fn stream_is_unwind_safe() {
+        fn check<T: UnwindSafe + RefUnwindSafe>() {}
+        check::<Stream>();
+        check::<crate::read::XzDecoder<&[u8]>>();
+        check::<crate::write::XzEncoder<Vec<u8>>>();
+    }
+}
