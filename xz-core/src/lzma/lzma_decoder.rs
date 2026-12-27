@@ -1550,6 +1550,82 @@ macro_rules! rc_matched_literal {
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+macro_rules! rc_bit_add_if_1 {
+    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $dest:ident, $value:expr, $symbol:ident) => {{
+        rc_normalize!($rc, $rc_in_ptr);
+        let prob = $probs_base.add($symbol as usize);
+        $rc_bound = ($rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*prob as u32);
+        if $rc.code < $rc_bound {
+            $rc.range = $rc_bound;
+            prob_update_0(prob);
+            $symbol <<= 1;
+        } else {
+            $rc.range = $rc.range.wrapping_sub($rc_bound);
+            $rc.code = $rc.code.wrapping_sub($rc_bound);
+            prob_update_1(prob);
+            $symbol = ($symbol << 1).wrapping_add(1);
+            $dest = $dest.wrapping_add($value);
+        }
+    }};
+}
+
+// rc_bit_add_if_1 in range_decoder.h. The distance bits it decodes are close to
+// random, so what matters here is that it has no branch on the bit.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+macro_rules! rc_bit_add_if_1 {
+    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $dest:ident, $value:expr, $symbol:ident) => {{
+        let probs_base: *mut probability = $probs_base;
+        core::arch::asm!(
+            // C indexes with {symbol} here. Rust leaves the upper half of a
+            // register that holds a u32 undefined; this mov clears it.
+            "mov {symbol:e}, {index:e}",
+            "movzwl ({probs_base}, {index:r}, 2), {prob:e}",
+            "add {dest:e}, {t2:e}",
+            "add {symbol:e}, {symbol:e}",
+            "cmp ${top_value}, {range:e}",
+            "jae 8f",
+            "shl ${shift_bits}, {code:e}",
+            "mov ({in_ptr}), {code:l}",
+            "shl ${shift_bits}, {range:e}",
+            "inc {in_ptr}",
+            "8:",
+            "mov {range:e}, {t0:e}",
+            "shr ${bit_model_total_bits}, {range:e}",
+            "imul {prob:e}, {range:e}",
+            "sub {range:e}, {t0:e}",
+            "mov {code:e}, {t1:e}",
+            "sub {range:e}, {code:e}",
+            "cmovae {t0:e}, {range:e}",
+            "lea {bit_model_offset}({prob:r}), {t0:e}",
+            "cmovb {t1:e}, {code:e}",
+            "cmovae {prob:e}, {t0:e}",
+            "cmovae {t2:e}, {dest:e}",
+            "sbb $-1, {symbol:e}",
+            "sar ${move_bits}, {t0:e}",
+            "sub {t0:e}, {prob:e}",
+            "mov {prob:x}, ({probs_base}, {index:r}, 2)",
+            range = inout(reg) $rc.range,
+            code = inout(reg) $rc.code,
+            t0 = out(reg) _,
+            t1 = out(reg) _,
+            t2 = inout(reg) $value => _,
+            prob = out(reg) _,
+            index = out(reg) _,
+            symbol = inout(reg) $symbol,
+            dest = inout(reg) $dest,
+            in_ptr = inout(reg) $rc_in_ptr,
+            probs_base = in(reg) probs_base,
+            top_value = const RC_TOP_VALUE,
+            shift_bits = const RC_SHIFT_BITS,
+            bit_model_total_bits = const RC_BIT_MODEL_TOTAL_BITS,
+            bit_model_offset = const RC_BIT_MODEL_OFFSET,
+            move_bits = const RC_MOVE_BITS,
+            options(att_syntax),
+        );
+    }};
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
 macro_rules! rc_direct {
     ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $dest:ident, $count:ident) => {{
         loop {
@@ -2622,31 +2698,9 @@ pub(crate) unsafe fn lzma_decode(
                                 symbol = 1;
                                 offset = 1;
                                 loop {
-                                    if rc.range < RC_TOP_VALUE as u32 {
-                                        rc.range <<= RC_SHIFT_BITS;
-                                        rc.code = rc.code << RC_SHIFT_BITS | *rc_in_ptr as u32;
-                                        rc_in_ptr = rc_in_ptr.offset(1);
-                                    }
-                                    rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                                        .wrapping_mul(*probs.offset(symbol as isize) as u32);
-                                    if rc.code < rc_bound {
-                                        rc.range = rc_bound;
-                                        *probs.offset(symbol as isize) =
-                                            (*probs.offset(symbol as isize) as u32).wrapping_add(
-                                                RC_BIT_MODEL_TOTAL.wrapping_sub(
-                                                    *probs.offset(symbol as isize) as u32,
-                                                ) >> RC_MOVE_BITS,
-                                            )
-                                                as probability;
-                                        symbol <<= 1;
-                                    } else {
-                                        rc.range = rc.range.wrapping_sub(rc_bound);
-                                        rc.code = rc.code.wrapping_sub(rc_bound);
-                                        *probs.offset(symbol as isize) -=
-                                            *probs.offset(symbol as isize) >> RC_MOVE_BITS;
-                                        symbol = (symbol << 1).wrapping_add(1);
-                                        rep0 = rep0.wrapping_add(offset);
-                                    }
+                                    rc_bit_add_if_1!(
+                                        rc, rc_in_ptr, rc_bound, probs, rep0, offset, symbol
+                                    );
                                     offset <<= 1;
                                     limit -= 1;
                                     if limit == 0 {
