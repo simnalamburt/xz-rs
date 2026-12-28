@@ -622,16 +622,16 @@ pub unsafe fn mf_skip_raw(mf: *mut lzma_mf, amount: u32, skip: unsafe fn(*mut lz
 // 64-bit word compares.
 #[cfg(all(
     target_pointer_width = "64",
-    any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "powerpc64"
-    )
+    any(target_arch = "aarch64", target_arch = "powerpc64")
 ))]
 pub const LZMA_MEMCMPLEN_EXTRA: u32 = 8;
 
-// SSE2 128-bit compares. x86-64 uses the 64-bit word branch above instead,
-// like in C, so this is reached on 32-bit x86 and on x32.
+// A 64-bit word compare, then SSE2 128-bit ones.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub const LZMA_MEMCMPLEN_EXTRA: u32 = 16;
+
+// SSE2 128-bit compares. x86-64 has its own branch above,
+// so this is reached on 32-bit x86 and on x32.
 #[cfg(all(
     any(
         target_arch = "x86",
@@ -686,7 +686,7 @@ pub unsafe fn lzma_memcmplen(buf1: *const u8, buf2: *const u8, mut len: u32, lim
         )
     ))]
     {
-        const _: () = assert!(LZMA_MEMCMPLEN_EXTRA == 8);
+        const _: () = assert!(LZMA_MEMCMPLEN_EXTRA >= 8);
         while len < limit {
             let lhs = core::ptr::read_unaligned(buf1.add(len as usize) as *const u64);
             let rhs = core::ptr::read_unaligned(buf2.add(len as usize) as *const u64);
@@ -707,12 +707,32 @@ pub unsafe fn lzma_memcmplen(buf1: *const u8, buf2: *const u8, mut len: u32, lim
                 return core::cmp::min(len + (bits >> 3), limit);
             }
             len += 8;
+
+            // Most matches end in the first word. The longer ones are often as long
+            // as `limit`, so here it pays to do more at a time.
+            #[cfg(target_arch = "x86_64")]
+            {
+                use core::arch::x86_64::{
+                    __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8,
+                };
+                const _: () = assert!(LZMA_MEMCMPLEN_EXTRA == 16);
+                while len < limit {
+                    let equal = _mm_movemask_epi8(_mm_cmpeq_epi8(
+                        _mm_loadu_si128(buf1.add(len as usize) as *const __m128i),
+                        _mm_loadu_si128(buf2.add(len as usize) as *const __m128i),
+                    )) as u32;
+                    if equal != 0xffff {
+                        return core::cmp::min(len + (!equal).trailing_zeros(), limit);
+                    }
+                    len += 16;
+                }
+            }
         }
         limit
     }
 
     // SSE2 version for 32-bit x86; on x86-64 the version above is used
-    // instead, like in C memcmplen.h.
+    // instead.
     #[cfg(all(
         any(
             target_arch = "x86",

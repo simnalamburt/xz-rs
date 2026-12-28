@@ -2,7 +2,7 @@ use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::lz::lz_encoder_mf::{
     LZ_PF_OFF, lzma_mf_bt2_find, lzma_mf_bt2_skip, lzma_mf_bt3_find, lzma_mf_bt3_skip,
     lzma_mf_bt4_find, lzma_mf_bt4_skip, lzma_mf_hc3_find, lzma_mf_hc3_skip, lzma_mf_hc4_find,
-    lzma_mf_hc4_skip,
+    lzma_mf_hc4_skip, lzma_mf_touch_hash,
 };
 use crate::lzma::lzma2_encoder::lzma_lzma2_coder;
 use crate::types::*;
@@ -91,6 +91,9 @@ unsafe fn fill_window(
             LZMA_OK
         }
     };
+    if (*coder).mf.write_pos == 0 && write_pos > 0 {
+        lzma_mf_touch_hash(::core::ptr::addr_of_mut!((*coder).mf), write_pos);
+    }
     (*coder).mf.write_pos = write_pos as u32;
     core::ptr::write_bytes(
         (*coder).mf.buffer.add(write_pos) as *mut u8,
@@ -222,6 +225,8 @@ unsafe fn lz_encode(
     }
     LZMA_OK
 }
+// Inlined, so that `lzma_lz_encoder_memusage` doesn't compute what it has no use for.
+#[inline(always)]
 unsafe fn lz_encoder_prepare(
     mf: *mut lzma_mf,
     allocator: Allocator<'_>,

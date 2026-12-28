@@ -208,6 +208,15 @@ unsafe fn rc_shift_low_dummy(
     *low = (*low & 0xffffff as u64) << RC_SHIFT_BITS;
     false
 }
+/// Returns the probability after a bit was encoded with it: `mask` is 0 for a zero
+/// bit and all ones for a one bit.
+#[inline(always)]
+fn rc_updated_prob(prob: u32, mask: u32) -> probability {
+    // -((prob - 2048 + 31) >> 5) == (2048 - prob) >> 5
+    let bias = (((1 << RC_MOVE_BITS) - 1) as u32).wrapping_sub(RC_BIT_MODEL_TOTAL) & !mask;
+    (prob as i32 - (prob.wrapping_add(bias) as i32 >> RC_MOVE_BITS)) as probability
+}
+
 #[inline(always)]
 unsafe fn rc_encode(
     rc: *mut lzma_range_encoder,
@@ -246,33 +255,23 @@ unsafe fn rc_encode(
             }
             range <<= RC_SHIFT_BITS;
         }
-        match *symbols.add(pos) {
-            0 => {
+        // Which bit it is can hardly be predicted, so unlike C this doesn't branch on it.
+        let symbol = *symbols.add(pos);
+        match symbol {
+            RC_BIT_0 | RC_BIT_1 => {
                 let prob_ptr = *probs.add(pos);
-                let mut prob: probability = *prob_ptr;
-                range = (range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(prob as u32);
-                prob = (prob as u32)
-                    .wrapping_add(RC_BIT_MODEL_TOTAL.wrapping_sub(prob as u32) >> RC_MOVE_BITS)
-                    as probability;
-                *prob_ptr = prob;
+                let prob = *prob_ptr as u32;
+                let bound = (range >> RC_BIT_MODEL_TOTAL_BITS) * prob;
+                let is_1 = (symbol as u32).wrapping_neg();
+                low += (bound & is_1) as u64;
+                range = (range & is_1).wrapping_add((bound ^ is_1).wrapping_sub(is_1));
+                *prob_ptr = rc_updated_prob(prob, is_1);
             }
-            1 => {
-                let prob_ptr = *probs.add(pos);
-                let mut prob_0: probability = *prob_ptr;
-                let bound: u32 = (prob_0 as u32).wrapping_mul(range >> RC_BIT_MODEL_TOTAL_BITS);
-                low = low.wrapping_add(bound as u64);
-                range = range.wrapping_sub(bound);
-                prob_0 -= prob_0 >> RC_MOVE_BITS;
-                *prob_ptr = prob_0;
-            }
-            2 => {
+            RC_DIRECT_0 | RC_DIRECT_1 => {
                 range >>= 1;
+                low += (range & (symbol as u32 & 1).wrapping_neg()) as u64;
             }
-            3 => {
-                range >>= 1;
-                low = low.wrapping_add(range as u64);
-            }
-            4 => {
+            RC_FLUSH => {
                 range = UINT32_MAX;
                 loop {
                     if rc_shift_low_raw(
@@ -1172,4 +1171,19 @@ pub(crate) unsafe fn lzma_lzma_props_encode(options: *const c_void, out: *mut u8
 }
 pub fn lzma_mode_is_supported(mode: lzma_mode) -> lzma_bool {
     (mode == LZMA_MODE_FAST || mode == LZMA_MODE_NORMAL) as lzma_bool
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn probability_update_matches_the_two_c_macros() {
+        for prob in 31..=RC_BIT_MODEL_TOTAL - 31 {
+            let after_0 = prob + ((RC_BIT_MODEL_TOTAL - prob) >> RC_MOVE_BITS);
+            let after_1 = prob - (prob >> RC_MOVE_BITS);
+            assert_eq!(rc_updated_prob(prob, 0), after_0 as probability);
+            assert_eq!(rc_updated_prob(prob, u32::MAX), after_1 as probability);
+        }
+    }
 }
