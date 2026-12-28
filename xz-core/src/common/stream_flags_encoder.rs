@@ -20,6 +20,7 @@ fn stream_flags_encode(options: &lzma_stream_flags, out: &mut [u8; FLAGS]) -> bo
     false
 }
 
+#[inline]
 pub fn lzma_stream_header_encode(options: &lzma_stream_flags, out: &mut [u8; SIZE]) -> lzma_ret {
     if options.version != 0 {
         return LZMA_OPTIONS_ERROR;
@@ -33,6 +34,7 @@ pub fn lzma_stream_header_encode(options: &lzma_stream_flags, out: &mut [u8; SIZ
     LZMA_OK
 }
 
+#[inline]
 pub fn lzma_stream_footer_encode(options: &lzma_stream_flags, out: &mut [u8; SIZE]) -> lzma_ret {
     if options.version != 0 {
         return LZMA_OPTIONS_ERROR;

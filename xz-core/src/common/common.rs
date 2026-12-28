@@ -172,6 +172,46 @@ pub unsafe fn lzma_code(strm: &mut lzma_stream, action: lzma_action) -> lzma_ret
     {
         return LZMA_OPTIONS_ERROR;
     }
+    // Most calls continue and don't end anything. The two tests for that keep the time
+    // for a call low, which matters when the caller has only a few bytes each time.
+    if (*(*strm).internal).sequence != ISEQ_RUN || action != LZMA_RUN {
+        let ret = begin_action(strm, action);
+        if ret != LZMA_OK {
+            return ret;
+        }
+    }
+    let mut in_pos: size_t = 0;
+    let mut out_pos: size_t = 0;
+    let ret: lzma_ret = (*(*strm).internal).next.code(
+        lzma_stream_allocator(strm),
+        (*strm).next_in,
+        ::core::ptr::addr_of_mut!(in_pos),
+        (*strm).avail_in,
+        (*strm).next_out,
+        ::core::ptr::addr_of_mut!(out_pos),
+        (*strm).avail_out,
+        action,
+    );
+    if in_pos > 0 {
+        (*strm).next_in = (*strm).next_in.add(in_pos);
+        (*strm).avail_in -= in_pos;
+        (*strm).total_in = (*strm).total_in.wrapping_add(in_pos as u64);
+    }
+    if out_pos > 0 {
+        (*strm).next_out = (*strm).next_out.add(out_pos);
+        (*strm).avail_out -= out_pos;
+        (*strm).total_out = (*strm).total_out.wrapping_add(out_pos as u64);
+    }
+    (*(*strm).internal).avail_in = (*strm).avail_in;
+    if ret == LZMA_OK && (in_pos != 0 || out_pos != 0) {
+        (*(*strm).internal).allow_buf_error = false;
+        return LZMA_OK;
+    }
+    end_action(strm, ret)
+}
+/// Check that `action` is allowed after the ones of the calls before.
+#[inline(never)]
+unsafe fn begin_action(strm: &mut lzma_stream, action: lzma_action) -> lzma_ret {
     match (*(*strm).internal).sequence {
         0 => match action {
             1 => {
@@ -211,39 +251,18 @@ pub unsafe fn lzma_code(strm: &mut lzma_stream, action: lzma_action) -> lzma_ret
         5 => return LZMA_STREAM_END,
         6 | _ => return LZMA_PROG_ERROR,
     }
-    let mut in_pos: size_t = 0;
-    let mut out_pos: size_t = 0;
-    let mut ret: lzma_ret = (*(*strm).internal).next.code(
-        lzma_stream_allocator(strm),
-        (*strm).next_in,
-        ::core::ptr::addr_of_mut!(in_pos),
-        (*strm).avail_in,
-        (*strm).next_out,
-        ::core::ptr::addr_of_mut!(out_pos),
-        (*strm).avail_out,
-        action,
-    );
-    if in_pos > 0 {
-        (*strm).next_in = (*strm).next_in.add(in_pos);
-        (*strm).avail_in -= in_pos;
-        (*strm).total_in = (*strm).total_in.wrapping_add(in_pos as u64);
-    }
-    if out_pos > 0 {
-        (*strm).next_out = (*strm).next_out.add(out_pos);
-        (*strm).avail_out -= out_pos;
-        (*strm).total_out = (*strm).total_out.wrapping_add(out_pos as u64);
-    }
-    (*(*strm).internal).avail_in = (*strm).avail_in;
+    LZMA_OK
+}
+/// What to do after the coder returned something else than `LZMA_OK`, or used no input
+/// and made no output.
+#[inline(never)]
+unsafe fn end_action(strm: &mut lzma_stream, mut ret: lzma_ret) -> lzma_ret {
     match ret {
         0 => {
-            if out_pos == 0 && in_pos == 0 {
-                if (*(*strm).internal).allow_buf_error {
-                    ret = LZMA_BUF_ERROR;
-                } else {
-                    (*(*strm).internal).allow_buf_error = true;
-                }
+            if (*(*strm).internal).allow_buf_error {
+                ret = LZMA_BUF_ERROR;
             } else {
-                (*(*strm).internal).allow_buf_error = false;
+                (*(*strm).internal).allow_buf_error = true;
             }
         }
         101 => {

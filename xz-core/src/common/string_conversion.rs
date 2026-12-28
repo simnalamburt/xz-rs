@@ -111,16 +111,15 @@ unsafe fn str_finish(
     *dest = (*str).buf;
     LZMA_OK
 }
-unsafe fn str_append_str(str: *mut lzma_str, s: *const c_char) {
-    let len: size_t = strlen(s) as size_t;
-    let limit: size_t = (STR_ALLOC_SIZE - 1) as size_t - (*str).pos;
-    let copy_size: size_t = if len < limit { len } else { limit };
-    core::ptr::copy_nonoverlapping(
-        s as *const u8,
-        (*str).buf.add((*str).pos) as *mut u8,
-        copy_size,
-    );
-    (*str).pos += copy_size;
+unsafe fn str_append_str(str: *mut lzma_str, mut s: *const c_char) {
+    // The strings are short, so this is faster than to call strlen and memcpy.
+    let mut pos = (*str).pos;
+    while *s != 0 && pos < (STR_ALLOC_SIZE - 1) as size_t {
+        *(*str).buf.add(pos) = *s;
+        pos += 1;
+        s = s.add(1);
+    }
+    (*str).pos = pos;
 }
 unsafe fn str_append_u32(str: *mut lzma_str, mut v: u32, use_byte_suffix: bool) {
     if v == 0 {
@@ -157,6 +156,22 @@ unsafe fn str_append_u32(str: *mut lzma_str, mut v: u32, use_byte_suffix: bool) 
     };
 }
 pub const NAME_LEN_MAX: u32 = 11;
+/// If `name`, which ends at a null byte, is the same as the `len` bytes at `str`.
+///
+/// # Safety
+/// `len` must be at most `NAME_LEN_MAX`. `str` must be readable for that many bytes,
+/// and for one byte in any case.
+#[inline]
+unsafe fn is_name(
+    name: &[c_char; NAME_LEN_MAX as usize + 1],
+    str: *const c_char,
+    len: size_t,
+) -> bool {
+    // Most names differ in the first byte already.
+    name[0] == *str
+        && name[len] == 0
+        && memcmp(str as *const c_void, name.as_ptr() as *const c_void, len) == 0
+}
 pub const OPTMAP_USE_NAME_VALUE_MAP: u8 = 0x1;
 pub const OPTMAP_USE_BYTE_SUFFIX: u8 = 0x2;
 pub const OPTMAP_NO_STRFY_ZERO: u8 = 0x4;
@@ -592,13 +607,7 @@ unsafe fn parse_options(
                 if i == optmap_size {
                     return crate::c_str!("Unknown option name");
                 }
-                if memcmp(
-                    *str as *const c_void,
-                    ::core::ptr::addr_of!((*optmap.add(i)).name) as *const c_void,
-                    name_len,
-                ) == 0
-                    && (*optmap.add(i)).name[name_len as usize] == 0
-                {
+                if is_name(&(*optmap.add(i)).name, *str, name_len) {
                     break;
                 }
                 i += 1;
@@ -626,13 +635,7 @@ unsafe fn parse_options(
                         if (*map.add(j)).name[0] == 0 {
                             return crate::c_str!("Invalid option value");
                         }
-                        if memcmp(
-                            *str as *const c_void,
-                            ::core::ptr::addr_of!((*map.add(j)).name) as *const c_void,
-                            value_len,
-                        ) == 0
-                            && (*map.add(j)).name[value_len as usize] == 0
-                        {
+                        if is_name(&(*map.add(j)).name, *str, value_len) {
                             v = (*map.add(j)).value;
                             break;
                         } else {
@@ -753,15 +756,7 @@ unsafe fn parse_filter(
     while i < core::mem::size_of::<[filter_codec_def; 11]>()
         / core::mem::size_of::<filter_codec_def>()
     {
-        if memcmp(
-            *str as *const c_void,
-            ::core::ptr::addr_of!(
-                (*(::core::ptr::addr_of!(filter_name_map) as *const filter_codec_def).add(i)).name
-            ) as *const c_void,
-            name_len,
-        ) == 0
-            && filter_name_map[i as usize].name[name_len as usize] == 0
-        {
+        if is_name(&filter_name_map[i].name, *str, name_len) {
             if only_xz && filter_name_map[i as usize].id >= LZMA_FILTER_RESERVED_START {
                 return b"This filter cannot be used in the .xz format\0" as *const u8
                     as *const c_char;

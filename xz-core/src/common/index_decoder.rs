@@ -1,4 +1,5 @@
 use crate::common::index::lzma_index_prealloc;
+use crate::common::vli_decoder::decode_short_vli;
 use crate::types::*;
 use core::ptr::NonNull;
 #[derive(Copy, Clone)]
@@ -104,14 +105,25 @@ unsafe fn index_decode(
                         &mut coder.uncompressed_size
                     };
 
-                    ret = lzma_vli_decode(
-                        size,
-                        Some(&mut coder.pos),
-                        c_slice(input, in_size),
-                        c_mut(in_pos),
-                    );
-                    if ret != LZMA_STREAM_END {
-                        return goto_out(coder, input, in_start, in_pos, ret);
+                    let input_left = &c_slice(input, in_size)[*in_pos as usize..];
+                    let short = if coder.pos == 0 {
+                        decode_short_vli(input_left)
+                    } else {
+                        None
+                    };
+                    if let Some((vli, length)) = short {
+                        *size = vli;
+                        *in_pos += length;
+                    } else {
+                        ret = lzma_vli_decode(
+                            size,
+                            Some(&mut coder.pos),
+                            c_slice(input, in_size),
+                            c_mut(in_pos),
+                        );
+                        if ret != LZMA_STREAM_END {
+                            return goto_out(coder, input, in_start, in_pos, ret);
+                        }
                     }
 
                     ret = LZMA_OK;
