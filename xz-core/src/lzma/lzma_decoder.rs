@@ -2037,6 +2037,19 @@ pub(crate) unsafe fn lzma_decode(
     in_size: size_t,
     in_readable: size_t,
 ) -> lzma_ret {
+    if coder.sequence == SEQ_COPY {
+        // A long match can fill the output of many calls. No input is needed then.
+        let dict = &mut *dictptr;
+        let room = dict.limit - dict.pos;
+        if coder.len as size_t > room && coder.uncompressed_size > room as lzma_vli {
+            dict_repeat(dict, coder.rep0, &mut coder.len);
+            dict.full = dict_full(dict);
+            if coder.uncompressed_size != LZMA_VLI_UNKNOWN {
+                coder.uncompressed_size -= room as lzma_vli;
+            }
+            return LZMA_OK;
+        }
+    }
     let init_ret: lzma_ret =
         rc_read_init(::core::ptr::addr_of_mut!(coder.rc), input, in_pos, in_size);
     if init_ret != LZMA_STREAM_END {
