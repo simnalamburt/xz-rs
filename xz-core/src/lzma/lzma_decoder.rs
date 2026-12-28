@@ -134,9 +134,20 @@ unsafe fn dict_get(dict: *const lzma_dict, distance: u32) -> u8 {
 unsafe fn dict_get0(dict: *const lzma_dict) -> u8 {
     *(*dict).buf.add((*dict).pos.wrapping_sub(1))
 }
+/// How full the dictionary is. Until the dictionary wraps this follows from `pos`,
+/// so the functions here that move `pos` leave `lzma_dict.full` alone and
+/// `lzma_decode` stores it once at the end.
+#[inline]
+unsafe fn dict_full(dict: *const lzma_dict) -> size_t {
+    if (*dict).has_wrapped {
+        (*dict).full
+    } else {
+        (*dict).pos.wrapping_sub(LZ_DICT_INIT_POS as size_t)
+    }
+}
 #[inline]
 unsafe fn dict_is_distance_valid(dict: *const lzma_dict, distance: size_t) -> bool {
-    (*dict).full > distance
+    dict_full(dict) > distance
 }
 #[inline]
 unsafe fn dict_repeat(dict: *mut lzma_dict, distance: u32, len: *mut u32) -> bool {
@@ -206,18 +217,12 @@ unsafe fn dict_repeat(dict: *mut lzma_dict, distance: u32, len: *mut u32) -> boo
             }
         }
     }
-    if !(*dict).has_wrapped {
-        (*dict).full = (*dict).pos.wrapping_sub(LZ_DICT_INIT_POS as size_t);
-    }
     *len != 0
 }
 #[inline]
 unsafe fn dict_put(dict: *mut lzma_dict, byte: u8) {
     *(*dict).buf.add((*dict).pos) = byte;
     (*dict).pos = (*dict).pos.wrapping_add(1);
-    if !(*dict).has_wrapped {
-        (*dict).full = (*dict).pos.wrapping_sub(LZ_DICT_INIT_POS as size_t);
-    }
 }
 #[inline]
 unsafe fn dict_put_safe(dict: *mut lzma_dict, byte: u8) -> bool {
@@ -377,16 +382,16 @@ macro_rules! rc_normalize {
 
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
 macro_rules! rc_bittree_step {
-    ($rc:ident, $rc_bound:ident, $prob:expr, $symbol:ident) => {{
+    ($rc:ident, $prob:expr, $symbol:ident) => {{
         let prob = $prob;
-        $rc_bound = ($rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*prob as u32);
-        if $rc.code < $rc_bound {
-            $rc.range = $rc_bound;
+        let rc_bound = ($rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*prob as u32);
+        if $rc.code < rc_bound {
+            $rc.range = rc_bound;
             prob_update_0(prob);
             $symbol <<= 1;
         } else {
-            $rc.range = $rc.range.wrapping_sub($rc_bound);
-            $rc.code = $rc.code.wrapping_sub($rc_bound);
+            $rc.range = $rc.range.wrapping_sub(rc_bound);
+            $rc.code = $rc.code.wrapping_sub(rc_bound);
             prob_update_1(prob);
             $symbol = ($symbol << 1).wrapping_add(1);
         }
@@ -395,25 +400,25 @@ macro_rules! rc_bittree_step {
 
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
 macro_rules! rc_bittree8 {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
         let probs_base = $probs_base;
         $symbol = 1;
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         $symbol = $symbol.wrapping_add(($final_add) as u32);
     }};
 }
@@ -423,7 +428,6 @@ macro_rules! rc_matched_literal_step {
     (
         $rc:ident,
         $rc_in_ptr:ident,
-        $rc_bound:ident,
         $probs_base:ident,
         $t_match_byte:ident,
         $t_match_bit:ident,
@@ -436,15 +440,15 @@ macro_rules! rc_matched_literal_step {
         $t_subcoder_index = $t_offset.wrapping_add($t_match_bit).wrapping_add($symbol);
         rc_normalize!($rc, $rc_in_ptr);
         let prob = $probs_base.add($t_subcoder_index as usize);
-        $rc_bound = ($rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*prob as u32);
-        if $rc.code < $rc_bound {
-            $rc.range = $rc_bound;
+        let rc_bound = ($rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*prob as u32);
+        if $rc.code < rc_bound {
+            $rc.range = rc_bound;
             prob_update_0(prob);
             $symbol <<= 1;
             $t_offset &= !$t_match_bit;
         } else {
-            $rc.range = $rc.range.wrapping_sub($rc_bound);
-            $rc.code = $rc.code.wrapping_sub($rc_bound);
+            $rc.range = $rc.range.wrapping_sub(rc_bound);
+            $rc.code = $rc.code.wrapping_sub(rc_bound);
             prob_update_1(prob);
             $symbol = ($symbol << 1).wrapping_add(1);
             $t_offset &= $t_match_bit;
@@ -454,7 +458,7 @@ macro_rules! rc_matched_literal_step {
 
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
 macro_rules! rc_matched_literal {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $match_byte:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $match_byte:expr, $symbol:ident) => {{
         let probs_base = $probs_base;
         let mut t_match_byte = ($match_byte) as u32;
         let mut t_match_bit: u32;
@@ -464,7 +468,6 @@ macro_rules! rc_matched_literal {
         rc_matched_literal_step!(
             $rc,
             $rc_in_ptr,
-            $rc_bound,
             probs_base,
             t_match_byte,
             t_match_bit,
@@ -475,7 +478,6 @@ macro_rules! rc_matched_literal {
         rc_matched_literal_step!(
             $rc,
             $rc_in_ptr,
-            $rc_bound,
             probs_base,
             t_match_byte,
             t_match_bit,
@@ -486,7 +488,6 @@ macro_rules! rc_matched_literal {
         rc_matched_literal_step!(
             $rc,
             $rc_in_ptr,
-            $rc_bound,
             probs_base,
             t_match_byte,
             t_match_bit,
@@ -497,7 +498,6 @@ macro_rules! rc_matched_literal {
         rc_matched_literal_step!(
             $rc,
             $rc_in_ptr,
-            $rc_bound,
             probs_base,
             t_match_byte,
             t_match_bit,
@@ -508,7 +508,6 @@ macro_rules! rc_matched_literal {
         rc_matched_literal_step!(
             $rc,
             $rc_in_ptr,
-            $rc_bound,
             probs_base,
             t_match_byte,
             t_match_bit,
@@ -519,7 +518,6 @@ macro_rules! rc_matched_literal {
         rc_matched_literal_step!(
             $rc,
             $rc_in_ptr,
-            $rc_bound,
             probs_base,
             t_match_byte,
             t_match_bit,
@@ -530,7 +528,6 @@ macro_rules! rc_matched_literal {
         rc_matched_literal_step!(
             $rc,
             $rc_in_ptr,
-            $rc_bound,
             probs_base,
             t_match_byte,
             t_match_bit,
@@ -541,7 +538,6 @@ macro_rules! rc_matched_literal {
         rc_matched_literal_step!(
             $rc,
             $rc_in_ptr,
-            $rc_bound,
             probs_base,
             t_match_byte,
             t_match_bit,
@@ -563,43 +559,43 @@ const RC_BIT_MODEL_OFFSET: i32 =
 
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
 macro_rules! rc_bittree3 {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
         let probs_base = $probs_base;
         $symbol = 1;
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         $symbol = $symbol.wrapping_add(($final_add) as u32);
     }};
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
 macro_rules! rc_bittree6 {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
         let probs_base = $probs_base;
         $symbol = 1;
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         rc_normalize!($rc, $rc_in_ptr);
-        rc_bittree_step!($rc, $rc_bound, probs_base.add($symbol as usize), $symbol);
+        rc_bittree_step!($rc, probs_base.add($symbol as usize), $symbol);
         $symbol = $symbol.wrapping_add(($final_add) as u32);
     }};
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 macro_rules! rc_bittree3 {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
         let probs_base: *mut probability = $probs_base;
         core::arch::asm!(
             "movzwl 2({probs_base}), {prob0:e}",
@@ -700,7 +696,7 @@ macro_rules! rc_bittree3 {
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 macro_rules! rc_bittree6 {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
         let probs_base: *mut probability = $probs_base;
         core::arch::asm!(
             "movzwl 2({probs_base}), {prob0:e}",
@@ -879,7 +875,7 @@ macro_rules! rc_bittree6 {
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 macro_rules! rc_bittree8 {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $final_add:expr, $symbol:ident) => {{
         let probs_base: *mut probability = $probs_base;
         core::arch::asm!(
             "movzwl 2({probs_base}), {prob0:e}",
@@ -1110,16 +1106,16 @@ macro_rules! rc_bittree8 {
 
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
 macro_rules! rc_bittree_rev4_step {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:ident, $add:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:ident, $add:expr, $symbol:ident) => {{
         rc_normalize!($rc, $rc_in_ptr);
         let prob = $probs_base.add($symbol.wrapping_add($add) as usize);
-        $rc_bound = ($rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*prob as u32);
-        if $rc.code < $rc_bound {
-            $rc.range = $rc_bound;
+        let rc_bound = ($rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*prob as u32);
+        if $rc.code < rc_bound {
+            $rc.range = rc_bound;
             prob_update_0(prob);
         } else {
-            $rc.range = $rc.range.wrapping_sub($rc_bound);
-            $rc.code = $rc.code.wrapping_sub($rc_bound);
+            $rc.range = $rc.range.wrapping_sub(rc_bound);
+            $rc.code = $rc.code.wrapping_sub(rc_bound);
             prob_update_1(prob);
             $symbol = $symbol.wrapping_add($add);
         }
@@ -1128,19 +1124,19 @@ macro_rules! rc_bittree_rev4_step {
 
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
 macro_rules! rc_bittree_rev4 {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $symbol:ident) => {{
         let probs_base = $probs_base;
         $symbol = 0;
-        rc_bittree_rev4_step!($rc, $rc_in_ptr, $rc_bound, probs_base, 1, $symbol);
-        rc_bittree_rev4_step!($rc, $rc_in_ptr, $rc_bound, probs_base, 2, $symbol);
-        rc_bittree_rev4_step!($rc, $rc_in_ptr, $rc_bound, probs_base, 4, $symbol);
-        rc_bittree_rev4_step!($rc, $rc_in_ptr, $rc_bound, probs_base, 8, $symbol);
+        rc_bittree_rev4_step!($rc, $rc_in_ptr, probs_base, 1, $symbol);
+        rc_bittree_rev4_step!($rc, $rc_in_ptr, probs_base, 2, $symbol);
+        rc_bittree_rev4_step!($rc, $rc_in_ptr, probs_base, 4, $symbol);
+        rc_bittree_rev4_step!($rc, $rc_in_ptr, probs_base, 8, $symbol);
     }};
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 macro_rules! rc_bittree_rev4 {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $symbol:ident) => {{
         let probs_base: *mut probability = $probs_base;
         core::arch::asm!(
             "movzwl 2({probs_base}), {prob0:e}",
@@ -1266,7 +1262,7 @@ macro_rules! rc_bittree_rev4 {
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 macro_rules! rc_matched_literal {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $probs_base:expr, $match_byte:expr, $symbol:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $match_byte:expr, $symbol:ident) => {{
         let probs_base: *mut probability = $probs_base;
         // match_bit and match_byte are separate registers that both start
         // out as match_byte << 1, like t_match_bit and t_match_byte in
@@ -1550,16 +1546,92 @@ macro_rules! rc_matched_literal {
 }
 
 #[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
+macro_rules! rc_bit_add_if_1 {
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $dest:ident, $value:expr, $symbol:ident) => {{
+        rc_normalize!($rc, $rc_in_ptr);
+        let prob = $probs_base.add($symbol as usize);
+        let rc_bound = ($rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*prob as u32);
+        if $rc.code < rc_bound {
+            $rc.range = rc_bound;
+            prob_update_0(prob);
+            $symbol <<= 1;
+        } else {
+            $rc.range = $rc.range.wrapping_sub(rc_bound);
+            $rc.code = $rc.code.wrapping_sub(rc_bound);
+            prob_update_1(prob);
+            $symbol = ($symbol << 1).wrapping_add(1);
+            $dest = $dest.wrapping_add($value);
+        }
+    }};
+}
+
+// rc_bit_add_if_1 in range_decoder.h. The distance bits it decodes are close to
+// random, so what matters here is that it has no branch on the bit.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+macro_rules! rc_bit_add_if_1 {
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $dest:ident, $value:expr, $symbol:ident) => {{
+        let probs_base: *mut probability = $probs_base;
+        core::arch::asm!(
+            // C indexes with {symbol} here. Rust leaves the upper half of a
+            // register that holds a u32 undefined; this mov clears it.
+            "mov {symbol:e}, {index:e}",
+            "movzwl ({probs_base}, {index:r}, 2), {prob:e}",
+            "add {dest:e}, {t2:e}",
+            "add {symbol:e}, {symbol:e}",
+            "cmp ${top_value}, {range:e}",
+            "jae 8f",
+            "shl ${shift_bits}, {code:e}",
+            "mov ({in_ptr}), {code:l}",
+            "shl ${shift_bits}, {range:e}",
+            "inc {in_ptr}",
+            "8:",
+            "mov {range:e}, {t0:e}",
+            "shr ${bit_model_total_bits}, {range:e}",
+            "imul {prob:e}, {range:e}",
+            "sub {range:e}, {t0:e}",
+            "mov {code:e}, {t1:e}",
+            "sub {range:e}, {code:e}",
+            "cmovae {t0:e}, {range:e}",
+            "lea {bit_model_offset}({prob:r}), {t0:e}",
+            "cmovb {t1:e}, {code:e}",
+            "cmovae {prob:e}, {t0:e}",
+            "cmovae {t2:e}, {dest:e}",
+            "sbb $-1, {symbol:e}",
+            "sar ${move_bits}, {t0:e}",
+            "sub {t0:e}, {prob:e}",
+            "mov {prob:x}, ({probs_base}, {index:r}, 2)",
+            range = inout(reg) $rc.range,
+            code = inout(reg) $rc.code,
+            t0 = out(reg) _,
+            t1 = out(reg) _,
+            t2 = inout(reg) $value => _,
+            prob = out(reg) _,
+            index = out(reg) _,
+            symbol = inout(reg) $symbol,
+            dest = inout(reg) $dest,
+            in_ptr = inout(reg) $rc_in_ptr,
+            probs_base = in(reg) probs_base,
+            top_value = const RC_TOP_VALUE,
+            shift_bits = const RC_SHIFT_BITS,
+            bit_model_total_bits = const RC_BIT_MODEL_TOTAL_BITS,
+            bit_model_offset = const RC_BIT_MODEL_OFFSET,
+            move_bits = const RC_MOVE_BITS,
+            options(att_syntax),
+        );
+    }};
+}
+
+#[cfg(not(all(target_arch = "x86_64", target_pointer_width = "64")))]
 macro_rules! rc_direct {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $dest:ident, $count:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $dest:ident, $count:ident) => {{
         loop {
             $dest = ($dest << 1).wrapping_add(1);
             rc_normalize!($rc, $rc_in_ptr);
             $rc.range >>= 1;
             $rc.code = $rc.code.wrapping_sub($rc.range);
-            $rc_bound = 0u32.wrapping_sub($rc.code >> 31);
-            $dest = $dest.wrapping_add($rc_bound);
-            $rc.code = $rc.code.wrapping_add($rc.range & $rc_bound);
+            let rc_bound = 0u32.wrapping_sub($rc.code >> 31);
+            $dest = $dest.wrapping_add(rc_bound);
+            $rc.code = $rc.code.wrapping_add($rc.range & rc_bound);
             $count -= 1;
             if $count == 0 {
                 break;
@@ -1570,7 +1642,7 @@ macro_rules! rc_direct {
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 macro_rules! rc_direct {
-    ($rc:ident, $rc_in_ptr:ident, $rc_bound:ident, $dest:ident, $count:ident) => {{
+    ($rc:ident, $rc_in_ptr:ident, $dest:ident, $count:ident) => {{
         core::arch::asm!(
             "9:",
             "add {dest:e}, {dest:e}",
@@ -1600,6 +1672,301 @@ macro_rules! rc_direct {
         );
     }};
 }
+#[cold]
+#[inline(always)]
+fn cold_path() {}
+
+/// `unlikely` of the C code, which marks the same three branches.
+#[inline(always)]
+fn unlikely(condition: bool) -> bool {
+    if condition {
+        cold_path();
+    }
+    condition
+}
+
+/// rc_if_0 with the rc_update_0 or rc_update_1 that follows it in C. True if the
+/// decoded bit is 0.
+macro_rules! rc_is_bit_0 {
+    ($rc:ident, $rc_in_ptr:ident, $prob:expr) => {{
+        rc_normalize!($rc, $rc_in_ptr);
+        let prob: *mut probability = $prob;
+        let rc_bound = ($rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*prob as u32);
+        if $rc.code < rc_bound {
+            $rc.range = rc_bound;
+            prob_update_0(prob);
+            true
+        } else {
+            $rc.range = $rc.range.wrapping_sub(rc_bound);
+            $rc.code = $rc.code.wrapping_sub(rc_bound);
+            prob_update_1(prob);
+            false
+        }
+    }};
+}
+
+/// len_decode_fast in lzma_decoder.c.
+macro_rules! rc_len {
+    ($rc:ident, $rc_in_ptr:ident, $len_decoder:expr, $pos_state:ident, $len:ident) => {{
+        let len_decoder: *mut lzma_length_decoder = $len_decoder;
+        if rc_is_bit_0!(
+            $rc,
+            $rc_in_ptr,
+            ::core::ptr::addr_of_mut!((*len_decoder).choice)
+        ) {
+            rc_bittree3!(
+                $rc,
+                $rc_in_ptr,
+                length_low_row(len_decoder, $pos_state),
+                -(1_i32 << 3) + 2,
+                $len
+            );
+        } else if rc_is_bit_0!(
+            $rc,
+            $rc_in_ptr,
+            ::core::ptr::addr_of_mut!((*len_decoder).choice2)
+        ) {
+            rc_bittree3!(
+                $rc,
+                $rc_in_ptr,
+                length_mid_row(len_decoder, $pos_state),
+                -(1_i32 << 3) + 2 + (1 << 3),
+                $len
+            );
+        } else {
+            rc_bittree8!(
+                $rc,
+                $rc_in_ptr,
+                length_high_probs(len_decoder),
+                -(1_i32 << 8) + 2 + (1 << 3) + (1 << 3),
+                $len
+            );
+        }
+    }};
+}
+
+/// The local variables of `lzma_decode` that `lzma_decode_fast` takes and hands back.
+struct FastLoopVars {
+    rc: lzma_range_decoder,
+    rc_in_ptr: *const u8,
+    state: u32,
+    rep0: u32,
+    rep1: u32,
+    rep2: u32,
+    rep3: u32,
+    len: u32,
+}
+
+/// The non-resumable mode of the C decoder loop. It decodes whole symbols while
+/// there is enough input for any symbol and room in the dictionary, and returns the
+/// block of `lzma_decode` that comes next:
+///
+/// - `BLOCK_NORMALIZE_OR_IS_MATCH`: the input or the dictionary is about to run out.
+/// - `BLOCK_COPY`: the dictionary is full and `len` bytes of a match are left.
+/// - `BLOCK_EOPM_IF_VALID`: the end marker was decoded.
+/// - `BLOCK_RETURN`: the data is corrupt.
+///
+/// C has this loop in the same function as the resumable mode. LLVM then keeps the
+/// variables that only the resumable mode needs between symbols (`probs`, `symbol`,
+/// `limit` and `offset`) alive in this loop too, and spills registers to do so.
+///
+/// Nothing here compares `rc_in_ptr` to the end of the input within a symbol. See
+/// `rc_in_fast_end` in `lzma_decode` for why that is sound.
+#[inline(never)]
+unsafe fn lzma_decode_fast(
+    coder: *mut lzma_lzma1_decoder,
+    dictptr: &mut lzma_dict,
+    vars: &mut FastLoopVars,
+    rc_in_fast_end: *const u8,
+) -> DecoderBlockState {
+    let mut dict: lzma_dict = *dictptr;
+    let mut rc: lzma_range_decoder = vars.rc;
+    let mut rc_in_ptr: *const u8 = vars.rc_in_ptr;
+    let mut state: u32 = vars.state;
+    let mut rep0: u32 = vars.rep0;
+    let mut rep1: u32 = vars.rep1;
+    let mut rep2: u32 = vars.rep2;
+    let mut rep3: u32 = vars.rep3;
+    let mut len: u32 = vars.len;
+    let pos_mask: u32 = (*coder).pos_mask;
+    let literal_mask: u32 = (*coder).literal_mask;
+    let literal_context_bits: u32 = (*coder).literal_context_bits;
+    let literal_probs: *mut probability =
+        ::core::ptr::addr_of_mut!((*coder).literal) as *mut probability;
+    let next: DecoderBlockState = loop {
+        if unlikely(rc_in_ptr >= rc_in_fast_end || dict.pos == dict.limit) {
+            break BLOCK_NORMALIZE_OR_IS_MATCH;
+        }
+        let pos_state: u32 = (dict.pos & pos_mask as size_t) as u32;
+        let mut symbol: u32;
+        if rc_is_bit_0!(
+            rc,
+            rc_in_ptr,
+            decoder_is_match_row(coder, state).add(pos_state as usize)
+        ) {
+            let probs: *mut probability = literal_probs.add((3_usize).wrapping_mul(
+                ((dict.pos << 8).wrapping_add(dict_get0(::core::ptr::addr_of!(dict)) as size_t)
+                    & literal_mask as size_t)
+                    << literal_context_bits,
+            ));
+            if state < LIT_STATES {
+                state = if state <= STATE_SHORTREP_LIT_LIT {
+                    STATE_LIT_LIT
+                } else {
+                    state.wrapping_sub(3)
+                };
+                rc_bittree8!(rc, rc_in_ptr, probs, 0, symbol);
+            } else {
+                state = if state <= STATE_LIT_SHORTREP {
+                    state.wrapping_sub(3)
+                } else {
+                    state.wrapping_sub(6)
+                };
+                rc_matched_literal!(
+                    rc,
+                    rc_in_ptr,
+                    probs,
+                    dict_get(::core::ptr::addr_of!(dict), rep0),
+                    symbol
+                );
+            }
+            dict_put(::core::ptr::addr_of_mut!(dict), symbol as u8);
+            continue;
+        }
+        if rc_is_bit_0!(rc, rc_in_ptr, decoder_is_rep_prob(coder, state)) {
+            state = if state < LIT_STATES {
+                STATE_LIT_MATCH
+            } else {
+                STATE_NONLIT_MATCH
+            };
+            rep3 = rep2;
+            rep2 = rep1;
+            rep1 = rep0;
+            rc_len!(
+                rc,
+                rc_in_ptr,
+                ::core::ptr::addr_of_mut!((*coder).match_len_decoder),
+                pos_state,
+                len
+            );
+            let dist_state: u32 = if len < DIST_STATES + MATCH_LEN_MIN {
+                len.wrapping_sub(MATCH_LEN_MIN)
+            } else {
+                DIST_STATES - 1
+            };
+            rc_bittree6!(
+                rc,
+                rc_in_ptr,
+                decoder_dist_slot_row(coder, dist_state),
+                -(1_i32 << 6),
+                symbol
+            );
+            if symbol < DIST_MODEL_START {
+                rep0 = symbol;
+            } else {
+                let mut limit: u32 = (symbol >> 1).wrapping_sub(1);
+                rep0 = (2u32).wrapping_add(symbol & 1);
+                if symbol < DIST_MODEL_END {
+                    rep0 <<= limit;
+                    let probs: *mut probability = (::core::ptr::addr_of_mut!((*coder).pos_special)
+                        as *mut probability)
+                        .offset(rep0 as isize)
+                        .offset(-(symbol as isize))
+                        .offset(-1);
+                    symbol = 1;
+                    let mut offset: u32 = 1;
+                    loop {
+                        rc_bit_add_if_1!(rc, rc_in_ptr, probs, rep0, offset, symbol);
+                        offset <<= 1;
+                        limit -= 1;
+                        if limit == 0 {
+                            break;
+                        }
+                    }
+                } else {
+                    limit = limit.wrapping_sub(ALIGN_BITS);
+                    rc_direct!(rc, rc_in_ptr, rep0, limit);
+                    rep0 <<= ALIGN_BITS;
+                    rc_bittree_rev4!(
+                        rc,
+                        rc_in_ptr,
+                        ::core::ptr::addr_of_mut!((*coder).pos_align) as *mut probability,
+                        symbol
+                    );
+                    rep0 = rep0.wrapping_add(symbol);
+                    if rep0 == UINT32_MAX {
+                        break BLOCK_EOPM_IF_VALID;
+                    }
+                }
+            }
+            if unlikely(!dict_is_distance_valid(
+                ::core::ptr::addr_of!(dict),
+                rep0 as size_t,
+            )) {
+                break BLOCK_RETURN;
+            }
+        } else {
+            if unlikely(!dict_is_distance_valid(::core::ptr::addr_of!(dict), 0)) {
+                break BLOCK_RETURN;
+            }
+            if rc_is_bit_0!(rc, rc_in_ptr, decoder_is_rep0_prob(coder, state)) {
+                if rc_is_bit_0!(
+                    rc,
+                    rc_in_ptr,
+                    decoder_is_rep0_long_row(coder, state).add(pos_state as usize)
+                ) {
+                    state = if state < LIT_STATES {
+                        STATE_LIT_SHORTREP
+                    } else {
+                        STATE_NONLIT_REP
+                    };
+                    dict_put(
+                        ::core::ptr::addr_of_mut!(dict),
+                        dict_get(::core::ptr::addr_of!(dict), rep0),
+                    );
+                    continue;
+                }
+            } else if rc_is_bit_0!(rc, rc_in_ptr, decoder_is_rep1_prob(coder, state)) {
+                (rep0, rep1) = (rep1, rep0);
+            } else if rc_is_bit_0!(rc, rc_in_ptr, decoder_is_rep2_prob(coder, state)) {
+                (rep0, rep1, rep2) = (rep2, rep0, rep1);
+            } else {
+                (rep0, rep1, rep2, rep3) = (rep3, rep0, rep1, rep2);
+            }
+            state = if state < LIT_STATES {
+                STATE_LIT_LONGREP
+            } else {
+                STATE_NONLIT_REP
+            };
+            rc_len!(
+                rc,
+                rc_in_ptr,
+                ::core::ptr::addr_of_mut!((*coder).rep_len_decoder),
+                pos_state,
+                len
+            );
+        }
+        if dict_repeat(
+            ::core::ptr::addr_of_mut!(dict),
+            rep0,
+            ::core::ptr::addr_of_mut!(len),
+        ) {
+            break BLOCK_COPY;
+        }
+    };
+    dictptr.pos = dict.pos;
+    *vars = FastLoopVars {
+        rc,
+        rc_in_ptr,
+        state,
+        rep0,
+        rep1,
+        rep2,
+        rep3,
+        len,
+    };
+    next
+}
 pub(crate) unsafe fn lzma_decode(
     coder: &mut lzma_lzma1_decoder,
     dictptr: *mut lzma_dict,
@@ -1620,9 +1987,9 @@ pub(crate) unsafe fn lzma_decode(
     let rc_in_end: *const u8 = input.add(in_size);
     // LZMA_IN_REQUIRED from lzma_decoder.c. Decoding one symbol uses at most
     // 22 probability bits and 26 direct bits, which the range coder normalizes
-    // out of no more than 20 input bytes. The fast path below reads and
-    // advances rc_in_ptr without ever comparing it against rc_in_end, so the
-    // soundness of every unsafe read there rests on this reservation alone.
+    // out of no more than 20 input bytes. lzma_decode_fast reads and advances
+    // rc_in_ptr without ever comparing it against rc_in_end, so the soundness
+    // of every unsafe read there rests on this reservation alone.
     // The bound is taken from the C source as-is and is not re-derived here.
     let rc_in_fast_end: *const u8 = if rc_in_end.offset_from(rc_in_ptr) <= 20 {
         rc_in_ptr
@@ -1644,10 +2011,6 @@ pub(crate) unsafe fn lzma_decode(
     let mut len: u32 = coder.len;
     let literal_probs: *mut probability =
         ::core::ptr::addr_of_mut!(coder.literal) as *mut probability;
-    let match_len_decoder: *mut lzma_length_decoder =
-        ::core::ptr::addr_of_mut!(coder.match_len_decoder);
-    let rep_len_decoder: *mut lzma_length_decoder =
-        ::core::ptr::addr_of_mut!(coder.rep_len_decoder);
     let literal_mask: u32 = coder.literal_mask;
     let literal_context_bits: u32 = coder.literal_context_bits;
     let mut pos_state: u32 = (dict.pos & pos_mask as size_t) as u32;
@@ -1660,7 +2023,7 @@ pub(crate) unsafe fn lzma_decode(
         might_finish_without_eopm = true;
     }
     block_state = resume_block_for_sequence(coder.sequence);
-    'c_9380: loop {
+    loop {
         match block_state {
             BLOCK_RETURN => {
                 (*dictptr).pos = dict.pos;
@@ -2463,410 +2826,50 @@ pub(crate) unsafe fn lzma_decode(
                 block_state = BLOCK_RETURN;
                 continue;
             }
-            BLOCK_MAIN_LOOP => loop {
-                pos_state = (dict.pos & pos_mask as size_t) as u32;
-                if rc_in_ptr >= rc_in_fast_end || dict.pos == dict.limit {
-                    block_state = BLOCK_NORMALIZE_OR_IS_MATCH;
-                    continue 'c_9380;
-                }
-                if rc.range < RC_TOP_VALUE as u32 {
-                    rc.range <<= RC_SHIFT_BITS;
-                    rc.code = rc.code << RC_SHIFT_BITS | *rc_in_ptr as u32;
-                    rc_in_ptr = rc_in_ptr.offset(1);
-                }
-                let is_match_prob = decoder_is_match_row(coder, state).add(pos_state as usize);
-                rc_bound =
-                    (rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*is_match_prob as u32);
-                if rc.code < rc_bound {
-                    rc.range = rc_bound;
-                    *is_match_prob = (*is_match_prob as u32).wrapping_add(
-                        RC_BIT_MODEL_TOTAL.wrapping_sub(*is_match_prob as u32) >> RC_MOVE_BITS,
-                    ) as probability;
-                    probs = literal_probs.add(
-                        (3_usize).wrapping_mul(
-                            ((dict.pos << 8)
-                                .wrapping_add(dict_get0(::core::ptr::addr_of_mut!(dict)) as size_t)
-                                & literal_mask as size_t)
-                                << literal_context_bits,
-                        ),
-                    );
-                    if state < LIT_STATES {
-                        state = if state <= STATE_SHORTREP_LIT_LIT {
-                            STATE_LIT_LIT
-                        } else {
-                            state.wrapping_sub(3)
-                        };
-                        rc_bittree8!(rc, rc_in_ptr, rc_bound, probs, 0, symbol);
-                    } else {
-                        state = if state <= STATE_LIT_SHORTREP {
-                            state.wrapping_sub(3)
-                        } else {
-                            state.wrapping_sub(6)
-                        };
-                        rc_matched_literal!(
-                            rc,
-                            rc_in_ptr,
-                            rc_bound,
-                            probs,
-                            dict_get(::core::ptr::addr_of_mut!(dict), rep0),
-                            symbol
-                        );
-                    }
-                    dict_put(::core::ptr::addr_of_mut!(dict), symbol as u8);
-                } else {
-                    rc.range = rc.range.wrapping_sub(rc_bound);
-                    rc.code = rc.code.wrapping_sub(rc_bound);
-                    *is_match_prob = *is_match_prob - (*is_match_prob >> RC_MOVE_BITS);
-                    if rc.range < RC_TOP_VALUE as u32 {
-                        rc.range <<= RC_SHIFT_BITS;
-                        rc.code = rc.code << RC_SHIFT_BITS | *rc_in_ptr as u32;
-                        rc_in_ptr = rc_in_ptr.offset(1);
-                    }
-                    let is_rep_prob = decoder_is_rep_prob(coder, state);
-                    rc_bound =
-                        (rc.range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(*is_rep_prob as u32);
-                    if rc.code < rc_bound {
-                        rc.range = rc_bound;
-                        *is_rep_prob = (*is_rep_prob as u32).wrapping_add(
-                            RC_BIT_MODEL_TOTAL.wrapping_sub(*is_rep_prob as u32) >> RC_MOVE_BITS,
-                        ) as probability;
-                        state = (if state < LIT_STATES {
-                            STATE_LIT_MATCH
-                        } else {
-                            STATE_NONLIT_MATCH
-                        }) as u32;
-                        rep3 = rep2;
-                        rep2 = rep1;
-                        rep1 = rep0;
-                        symbol = 1;
-                        rc_normalize!(rc, rc_in_ptr);
-                        rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                            .wrapping_mul(coder.match_len_decoder.choice as u32);
-                        if rc.code < rc_bound {
-                            rc.range = rc_bound;
-                            prob_update_0(::core::ptr::addr_of_mut!(
-                                coder.match_len_decoder.choice
-                            ));
-                            rc_bittree3!(
-                                rc,
-                                rc_in_ptr,
-                                rc_bound,
-                                length_low_row(match_len_decoder, pos_state),
-                                -(1_i32 << 3) + 2,
-                                symbol
-                            );
-                            len = symbol;
-                        } else {
-                            rc.range = rc.range.wrapping_sub(rc_bound);
-                            rc.code = rc.code.wrapping_sub(rc_bound);
-                            prob_update_1(::core::ptr::addr_of_mut!(
-                                coder.match_len_decoder.choice
-                            ));
-                            rc_normalize!(rc, rc_in_ptr);
-                            rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                                .wrapping_mul(coder.match_len_decoder.choice2 as u32);
-                            if rc.code < rc_bound {
-                                rc.range = rc_bound;
-                                prob_update_0(::core::ptr::addr_of_mut!(
-                                    coder.match_len_decoder.choice2
-                                ));
-                                rc_bittree3!(
-                                    rc,
-                                    rc_in_ptr,
-                                    rc_bound,
-                                    length_mid_row(match_len_decoder, pos_state),
-                                    -(1_i32 << 3) + 2 + (1 << 3),
-                                    symbol
-                                );
-                                len = symbol;
-                            } else {
-                                rc.range = rc.range.wrapping_sub(rc_bound);
-                                rc.code = rc.code.wrapping_sub(rc_bound);
-                                prob_update_1(::core::ptr::addr_of_mut!(
-                                    coder.match_len_decoder.choice2
-                                ));
-                                rc_bittree8!(
-                                    rc,
-                                    rc_in_ptr,
-                                    rc_bound,
-                                    length_high_probs(match_len_decoder),
-                                    -(1_i32 << 8) + 2 + (1 << 3) + (1 << 3),
-                                    symbol
-                                );
-                                len = symbol;
-                            }
-                        }
-                        probs = ::core::ptr::addr_of_mut!(
-                            *(::core::ptr::addr_of_mut!(coder.dist_slot) as *mut [probability; 64])
-                                .offset(
-                                    (if len < (DIST_STATES + MATCH_LEN_MIN) as u32 {
-                                        len.wrapping_sub(MATCH_LEN_MIN)
-                                    } else {
-                                        (DIST_STATES - 1) as u32
-                                    }) as isize,
-                                )
-                        ) as *mut probability;
-                        rc_bittree6!(rc, rc_in_ptr, rc_bound, probs, -(1_i32 << 6), symbol);
-                        if symbol < DIST_MODEL_START {
-                            rep0 = symbol;
-                        } else {
-                            limit = (symbol >> 1).wrapping_sub(1);
-                            rep0 = (2u32).wrapping_add(symbol & 1);
-                            if symbol < DIST_MODEL_END {
-                                rep0 <<= limit;
-                                probs = (::core::ptr::addr_of_mut!(coder.pos_special)
-                                    as *mut probability)
-                                    .offset(rep0 as isize)
-                                    .offset(-(symbol as isize))
-                                    .offset(-1);
-                                symbol = 1;
-                                offset = 1;
-                                loop {
-                                    if rc.range < RC_TOP_VALUE as u32 {
-                                        rc.range <<= RC_SHIFT_BITS;
-                                        rc.code = rc.code << RC_SHIFT_BITS | *rc_in_ptr as u32;
-                                        rc_in_ptr = rc_in_ptr.offset(1);
-                                    }
-                                    rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                                        .wrapping_mul(*probs.offset(symbol as isize) as u32);
-                                    if rc.code < rc_bound {
-                                        rc.range = rc_bound;
-                                        *probs.offset(symbol as isize) =
-                                            (*probs.offset(symbol as isize) as u32).wrapping_add(
-                                                RC_BIT_MODEL_TOTAL.wrapping_sub(
-                                                    *probs.offset(symbol as isize) as u32,
-                                                ) >> RC_MOVE_BITS,
-                                            )
-                                                as probability;
-                                        symbol <<= 1;
-                                    } else {
-                                        rc.range = rc.range.wrapping_sub(rc_bound);
-                                        rc.code = rc.code.wrapping_sub(rc_bound);
-                                        *probs.offset(symbol as isize) -=
-                                            *probs.offset(symbol as isize) >> RC_MOVE_BITS;
-                                        symbol = (symbol << 1).wrapping_add(1);
-                                        rep0 = rep0.wrapping_add(offset);
-                                    }
-                                    offset <<= 1;
-                                    limit -= 1;
-                                    if limit == 0 {
-                                        break;
-                                    }
-                                }
-                            } else {
-                                limit = limit.wrapping_sub(ALIGN_BITS);
-                                rc_direct!(rc, rc_in_ptr, rc_bound, rep0, limit);
-                                rep0 <<= ALIGN_BITS;
-                                rc_bittree_rev4!(
-                                    rc,
-                                    rc_in_ptr,
-                                    rc_bound,
-                                    ::core::ptr::addr_of_mut!(coder.pos_align) as *mut probability,
-                                    symbol
-                                );
-                                rep0 = rep0.wrapping_add(symbol);
-                                if rep0 == UINT32_MAX {
-                                    break;
-                                }
-                            }
-                        }
-                        if !dict_is_distance_valid(::core::ptr::addr_of_mut!(dict), rep0 as size_t)
-                        {
-                            ret = LZMA_DATA_ERROR;
-                            block_state = BLOCK_RETURN;
-                            continue 'c_9380;
-                        }
-                    } else {
-                        rc.range = rc.range.wrapping_sub(rc_bound);
-                        rc.code = rc.code.wrapping_sub(rc_bound);
-                        let is_rep_prob = decoder_is_rep_prob(coder, state);
-                        *is_rep_prob = *is_rep_prob - (*is_rep_prob >> RC_MOVE_BITS);
-                        if !dict_is_distance_valid(::core::ptr::addr_of_mut!(dict), 0) {
-                            ret = LZMA_DATA_ERROR;
-                            block_state = BLOCK_RETURN;
-                            continue 'c_9380;
-                        } else {
-                            if rc.range < RC_TOP_VALUE as u32 {
-                                rc.range <<= RC_SHIFT_BITS;
-                                rc.code = rc.code << RC_SHIFT_BITS | *rc_in_ptr as u32;
-                                rc_in_ptr = rc_in_ptr.offset(1);
-                            }
-                            let is_rep0_prob = decoder_is_rep0_prob(coder, state);
-                            rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                                .wrapping_mul(*is_rep0_prob as u32);
-                            if rc.code < rc_bound {
-                                rc.range = rc_bound;
-                                *is_rep0_prob = (*is_rep0_prob as u32).wrapping_add(
-                                    RC_BIT_MODEL_TOTAL.wrapping_sub(*is_rep0_prob as u32)
-                                        >> RC_MOVE_BITS,
-                                ) as probability;
-                                if rc.range < RC_TOP_VALUE as u32 {
-                                    rc.range <<= RC_SHIFT_BITS;
-                                    rc.code = rc.code << RC_SHIFT_BITS | *rc_in_ptr as u32;
-                                    rc_in_ptr = rc_in_ptr.offset(1);
-                                }
-                                let is_rep0_long_prob =
-                                    decoder_is_rep0_long_row(coder, state).add(pos_state as usize);
-                                rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                                    .wrapping_mul(*is_rep0_long_prob as u32);
-                                if rc.code < rc_bound {
-                                    rc.range = rc_bound;
-                                    *is_rep0_long_prob = (*is_rep0_long_prob as u32).wrapping_add(
-                                        RC_BIT_MODEL_TOTAL.wrapping_sub(*is_rep0_long_prob as u32)
-                                            >> RC_MOVE_BITS,
-                                    )
-                                        as probability;
-                                    state = (if state < LIT_STATES {
-                                        STATE_LIT_SHORTREP
-                                    } else {
-                                        STATE_NONLIT_REP
-                                    }) as u32;
-                                    dict_put(
-                                        ::core::ptr::addr_of_mut!(dict),
-                                        dict_get(::core::ptr::addr_of_mut!(dict), rep0),
-                                    );
-                                    continue;
-                                } else {
-                                    rc.range = rc.range.wrapping_sub(rc_bound);
-                                    rc.code = rc.code.wrapping_sub(rc_bound);
-                                    *is_rep0_long_prob =
-                                        *is_rep0_long_prob - (*is_rep0_long_prob >> RC_MOVE_BITS);
-                                }
-                            } else {
-                                rc.range = rc.range.wrapping_sub(rc_bound);
-                                rc.code = rc.code.wrapping_sub(rc_bound);
-                                *is_rep0_prob = *is_rep0_prob - (*is_rep0_prob >> RC_MOVE_BITS);
-                                if rc.range < RC_TOP_VALUE as u32 {
-                                    rc.range <<= RC_SHIFT_BITS;
-                                    rc.code = rc.code << RC_SHIFT_BITS | *rc_in_ptr as u32;
-                                    rc_in_ptr = rc_in_ptr.offset(1);
-                                }
-                                let is_rep1_prob = decoder_is_rep1_prob(coder, state);
-                                rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                                    .wrapping_mul(*is_rep1_prob as u32);
-                                if rc.code < rc_bound {
-                                    rc.range = rc_bound;
-                                    *is_rep1_prob = (*is_rep1_prob as u32).wrapping_add(
-                                        RC_BIT_MODEL_TOTAL.wrapping_sub(*is_rep1_prob as u32)
-                                            >> RC_MOVE_BITS,
-                                    )
-                                        as probability;
-                                    let distance: u32 = rep1;
-                                    rep1 = rep0;
-                                    rep0 = distance;
-                                } else {
-                                    rc.range = rc.range.wrapping_sub(rc_bound);
-                                    rc.code = rc.code.wrapping_sub(rc_bound);
-                                    *is_rep1_prob = *is_rep1_prob - (*is_rep1_prob >> RC_MOVE_BITS);
-                                    if rc.range < RC_TOP_VALUE as u32 {
-                                        rc.range <<= RC_SHIFT_BITS;
-                                        rc.code = rc.code << RC_SHIFT_BITS | *rc_in_ptr as u32;
-                                        rc_in_ptr = rc_in_ptr.offset(1);
-                                    }
-                                    let is_rep2_prob = decoder_is_rep2_prob(coder, state);
-                                    rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                                        .wrapping_mul(*is_rep2_prob as u32);
-                                    if rc.code < rc_bound {
-                                        rc.range = rc_bound;
-                                        *is_rep2_prob = (*is_rep2_prob as u32).wrapping_add(
-                                            RC_BIT_MODEL_TOTAL.wrapping_sub(*is_rep2_prob as u32)
-                                                >> RC_MOVE_BITS,
-                                        )
-                                            as probability;
-                                        let distance_0: u32 = rep2;
-                                        rep2 = rep1;
-                                        rep1 = rep0;
-                                        rep0 = distance_0;
-                                    } else {
-                                        rc.range = rc.range.wrapping_sub(rc_bound);
-                                        rc.code = rc.code.wrapping_sub(rc_bound);
-                                        *is_rep2_prob =
-                                            *is_rep2_prob - (*is_rep2_prob >> RC_MOVE_BITS);
-                                        let distance_1: u32 = rep3;
-                                        rep3 = rep2;
-                                        rep2 = rep1;
-                                        rep1 = rep0;
-                                        rep0 = distance_1;
-                                    }
-                                }
-                            }
-                            state = (if state < LIT_STATES {
-                                STATE_LIT_LONGREP
-                            } else {
-                                STATE_NONLIT_REP
-                            }) as u32;
-                            symbol = 1;
-                            if rc.range < RC_TOP_VALUE as u32 {
-                                rc.range <<= RC_SHIFT_BITS;
-                                rc.code = rc.code << RC_SHIFT_BITS | *rc_in_ptr as u32;
-                                rc_in_ptr = rc_in_ptr.offset(1);
-                            }
-                            rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                                .wrapping_mul((*rep_len_decoder).choice as u32);
-                            if rc.code < rc_bound {
-                                rc.range = rc_bound;
-                                prob_update_0(::core::ptr::addr_of_mut!((*rep_len_decoder).choice));
-                                rc_bittree3!(
-                                    rc,
-                                    rc_in_ptr,
-                                    rc_bound,
-                                    length_low_row(rep_len_decoder, pos_state),
-                                    -(1_i32 << 3) + 2,
-                                    symbol
-                                );
-                                len = symbol;
-                            } else {
-                                rc.range = rc.range.wrapping_sub(rc_bound);
-                                rc.code = rc.code.wrapping_sub(rc_bound);
-                                prob_update_1(::core::ptr::addr_of_mut!((*rep_len_decoder).choice));
-                                rc_normalize!(rc, rc_in_ptr);
-                                rc_bound = (rc.range >> RC_BIT_MODEL_TOTAL_BITS)
-                                    .wrapping_mul((*rep_len_decoder).choice2 as u32);
-                                if rc.code < rc_bound {
-                                    rc.range = rc_bound;
-                                    prob_update_0(::core::ptr::addr_of_mut!(
-                                        (*rep_len_decoder).choice2
-                                    ));
-                                    rc_bittree3!(
-                                        rc,
-                                        rc_in_ptr,
-                                        rc_bound,
-                                        length_mid_row(rep_len_decoder, pos_state),
-                                        -(1_i32 << 3) + 2 + (1 << 3),
-                                        symbol
-                                    );
-                                    len = symbol;
-                                } else {
-                                    rc.range = rc.range.wrapping_sub(rc_bound);
-                                    rc.code = rc.code.wrapping_sub(rc_bound);
-                                    prob_update_1(::core::ptr::addr_of_mut!(
-                                        (*rep_len_decoder).choice2
-                                    ));
-                                    rc_bittree8!(
-                                        rc,
-                                        rc_in_ptr,
-                                        rc_bound,
-                                        length_high_probs(rep_len_decoder),
-                                        -(1_i32 << 8) + 2 + (1 << 3) + (1 << 3),
-                                        symbol
-                                    );
-                                    len = symbol;
-                                }
-                            }
-                        }
-                    }
-                    if !dict_repeat(
-                        ::core::ptr::addr_of_mut!(dict),
+            BLOCK_MAIN_LOOP => {
+                block_state = BLOCK_NORMALIZE_OR_IS_MATCH;
+                if rc_in_ptr < rc_in_fast_end && dict.pos != dict.limit {
+                    let mut vars = FastLoopVars {
+                        rc,
+                        rc_in_ptr,
+                        state,
                         rep0,
-                        ::core::ptr::addr_of_mut!(len),
-                    ) {
-                        continue;
+                        rep1,
+                        rep2,
+                        rep3,
+                        len,
+                    };
+                    block_state = lzma_decode_fast(
+                        coder as *mut lzma_lzma1_decoder,
+                        &mut dict,
+                        &mut vars,
+                        rc_in_fast_end,
+                    );
+                    FastLoopVars {
+                        rc,
+                        rc_in_ptr,
+                        state,
+                        rep0,
+                        rep1,
+                        rep2,
+                        rep3,
+                        len,
+                    } = vars;
+                    match block_state {
+                        BLOCK_COPY => {
+                            coder.sequence = SEQ_COPY;
+                            block_state = BLOCK_RETURN;
+                        }
+                        BLOCK_RETURN => ret = LZMA_DATA_ERROR,
+                        _ => {}
                     }
-                    coder.sequence = SEQ_COPY;
-                    block_state = BLOCK_RETURN;
-                    continue 'c_9380;
                 }
-            },
+                pos_state = (dict.pos & pos_mask as size_t) as u32;
+                // The end marker is handled below this match.
+                if block_state != BLOCK_EOPM_IF_VALID {
+                    continue;
+                }
+            }
             BLOCK_LEN_BITTREE_INIT => {
                 symbol = 1;
                 block_state = BLOCK_REP_LEN_BITTREE;
@@ -2895,7 +2898,7 @@ pub(crate) unsafe fn lzma_decode(
         ret = LZMA_DATA_ERROR;
         block_state = BLOCK_RETURN;
     }
-    (*dictptr).full = dict.full;
+    (*dictptr).full = dict_full(::core::ptr::addr_of!(dict));
     coder.rc = rc;
     *in_pos = rc_in_ptr.offset_from_unsigned(input);
     coder.state = state as lzma_lzma_state;
