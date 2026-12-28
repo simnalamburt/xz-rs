@@ -53,6 +53,7 @@ pub unsafe fn lzma_check_init(check: *mut lzma_check_state, check_type: lzma_che
         LZMA_CHECK_NONE | _ => {}
     };
 }
+#[inline]
 pub unsafe fn lzma_check_update(
     check: *mut lzma_check_state,
     check_type: lzma_check,
