@@ -50,6 +50,95 @@ unsafe fn dict_write(
 unsafe fn dict_reset(dict: *mut lzma_dict) {
     (*dict).need_reset = true;
 }
+/// Decode one byte of the chunk headers. `Some` is what `lzma2_decode` has to return.
+///
+/// This is separate because `lzma2_decode` is called for every piece of input, however
+/// small it is, and is much shorter without it.
+#[inline(never)]
+unsafe fn decode_header_byte(
+    coder: &mut lzma_lzma2_coder,
+    dict: *mut lzma_dict,
+    byte: u8,
+) -> Option<lzma_ret> {
+    match coder.sequence {
+        0 => {
+            let control: u32 = byte as u32;
+            if control == 0 {
+                return Some(LZMA_STREAM_END);
+            }
+            if control >= 0xe0 || control == 1 {
+                coder.need_properties = true;
+                coder.need_dictionary_reset = true;
+            } else if coder.need_dictionary_reset {
+                return Some(LZMA_DATA_ERROR);
+            }
+            if control >= 0x80 {
+                coder.uncompressed_size = ((control & 0x1f) << 16) as size_t;
+                coder.sequence = SEQ_UNCOMPRESSED_1;
+                if control >= 0xc0 {
+                    coder.need_properties = false;
+                    coder.next_sequence = SEQ_PROPERTIES;
+                } else if coder.need_properties {
+                    return Some(LZMA_DATA_ERROR);
+                } else {
+                    coder.next_sequence = SEQ_LZMA;
+                    if control >= 0xa0 {
+                        coder
+                            .lzma
+                            .reset(::core::ptr::addr_of_mut!(coder.options) as *const c_void);
+                    }
+                }
+            } else {
+                if control > 2 {
+                    return Some(LZMA_DATA_ERROR);
+                }
+                coder.sequence = SEQ_COMPRESSED_0;
+                coder.next_sequence = SEQ_COPY;
+            }
+            if coder.need_dictionary_reset {
+                coder.need_dictionary_reset = false;
+                dict_reset(dict);
+                return Some(LZMA_OK);
+            }
+        }
+        1 => {
+            coder.uncompressed_size = (*coder)
+                .uncompressed_size
+                .wrapping_add(((byte as u32) << 8) as size_t);
+            coder.sequence = SEQ_UNCOMPRESSED_2;
+        }
+        2 => {
+            coder.uncompressed_size = (*coder)
+                .uncompressed_size
+                .wrapping_add(u32::from(byte).wrapping_add(1) as size_t);
+            coder.sequence = SEQ_COMPRESSED_0;
+            coder
+                .lzma
+                .set_uncompressed(coder.uncompressed_size as lzma_vli, false);
+        }
+        3 => {
+            coder.compressed_size = ((byte as u32) << 8) as size_t;
+            coder.sequence = SEQ_COMPRESSED_1;
+        }
+        4 => {
+            coder.compressed_size = (*coder)
+                .compressed_size
+                .wrapping_add(u32::from(byte).wrapping_add(1) as size_t);
+            coder.sequence = coder.next_sequence as sequence;
+        }
+        5 => {
+            if lzma_lzma_lclppb_decode(::core::ptr::addr_of_mut!(coder.options), byte) {
+                return Some(LZMA_DATA_ERROR);
+            }
+            coder
+                .lzma
+                .reset(::core::ptr::addr_of_mut!(coder.options) as *const c_void);
+            coder.sequence = SEQ_LZMA;
+        }
+        _ => return Some(LZMA_PROG_ERROR),
+    }
+    None
+}
 pub(crate) unsafe fn lzma2_decode(
     coder: &mut lzma_lzma2_coder,
     dict: *mut lzma_dict,
@@ -57,129 +146,53 @@ pub(crate) unsafe fn lzma2_decode(
     in_pos: *mut size_t,
     in_size: size_t,
 ) -> lzma_ret {
-    while *in_pos < in_size || coder.sequence == SEQ_LZMA {
-        match coder.sequence {
-            0 => {
-                let control: u32 = *input.add(*in_pos) as u32;
-                *in_pos = (*in_pos).wrapping_add(1);
-                if control == 0 {
-                    return LZMA_STREAM_END;
-                }
-                if control >= 0xe0 || control == 1 {
-                    coder.need_properties = true;
-                    coder.need_dictionary_reset = true;
-                } else if coder.need_dictionary_reset {
-                    return LZMA_DATA_ERROR;
-                }
-                if control >= 0x80 {
-                    coder.uncompressed_size = ((control & 0x1f) << 16) as size_t;
-                    coder.sequence = SEQ_UNCOMPRESSED_1;
-                    if control >= 0xc0 {
-                        coder.need_properties = false;
-                        coder.next_sequence = SEQ_PROPERTIES;
-                    } else if coder.need_properties {
-                        return LZMA_DATA_ERROR;
-                    } else {
-                        coder.next_sequence = SEQ_LZMA;
-                        if control >= 0xa0 {
-                            coder
-                                .lzma
-                                .reset(::core::ptr::addr_of_mut!(coder.options) as *const c_void);
-                        }
-                    }
-                } else {
-                    if control > 2 {
-                        return LZMA_DATA_ERROR;
-                    }
-                    coder.sequence = SEQ_COMPRESSED_0;
-                    coder.next_sequence = SEQ_COPY;
-                }
-                if coder.need_dictionary_reset {
-                    coder.need_dictionary_reset = false;
-                    dict_reset(dict);
-                    return LZMA_OK;
-                }
+    loop {
+        if coder.sequence == SEQ_LZMA {
+            let in_start: size_t = *in_pos;
+            // The stream ends with an end marker (0x00), so at least one
+            // byte follows this chunk. Let the decoder read at most that
+            // byte past the end of the chunk: if it does, the input is
+            // corrupt. This keeps the decoder from turning the bytes of
+            // the next chunks into junk output.
+            let in_limit: size_t =
+                *in_pos + core::cmp::min(in_size - *in_pos, coder.compressed_size + 1);
+            let ret: lzma_ret = coder
+                .lzma
+                .code_lzma1_part(dict, input, in_pos, in_limit, in_size);
+            let in_used: size_t = (*in_pos).wrapping_sub(in_start);
+            if in_used > coder.compressed_size {
+                return LZMA_DATA_ERROR;
             }
-            1 => {
-                coder.uncompressed_size = (*coder)
-                    .uncompressed_size
-                    .wrapping_add(((*input.add(*in_pos) as u32) << 8) as size_t);
-                *in_pos += 1;
-                coder.sequence = SEQ_UNCOMPRESSED_2;
+            coder.compressed_size = coder.compressed_size.wrapping_sub(in_used);
+            if ret != LZMA_STREAM_END {
+                return ret;
             }
-            2 => {
-                coder.uncompressed_size = (*coder)
-                    .uncompressed_size
-                    .wrapping_add(u32::from(*input.add(*in_pos)).wrapping_add(1) as size_t);
-                *in_pos += 1;
-                coder.sequence = SEQ_COMPRESSED_0;
-                coder
-                    .lzma
-                    .set_uncompressed(coder.uncompressed_size as lzma_vli, false);
+            if coder.compressed_size != 0 {
+                return LZMA_DATA_ERROR;
             }
-            3 => {
-                coder.compressed_size = ((*input.add(*in_pos) as u32) << 8) as size_t;
-                *in_pos += 1;
-                coder.sequence = SEQ_COMPRESSED_1;
+            coder.sequence = SEQ_CONTROL;
+        } else if *in_pos >= in_size {
+            return LZMA_OK;
+        } else if coder.sequence == SEQ_COPY {
+            dict_write(
+                dict,
+                input,
+                in_pos,
+                in_size,
+                ::core::ptr::addr_of_mut!(coder.compressed_size),
+            );
+            if coder.compressed_size != 0 {
+                return LZMA_OK;
             }
-            4 => {
-                coder.compressed_size = (*coder)
-                    .compressed_size
-                    .wrapping_add(u32::from(*input.add(*in_pos)).wrapping_add(1) as size_t);
-                *in_pos += 1;
-                coder.sequence = coder.next_sequence as sequence;
+            coder.sequence = SEQ_CONTROL;
+        } else {
+            let byte = *input.add(*in_pos);
+            *in_pos += 1;
+            if let Some(ret) = decode_header_byte(coder, dict, byte) {
+                return ret;
             }
-            5 => {
-                let prop_byte = *input.add(*in_pos);
-                *in_pos += 1;
-                if lzma_lzma_lclppb_decode(::core::ptr::addr_of_mut!(coder.options), prop_byte) {
-                    return LZMA_DATA_ERROR;
-                }
-                coder
-                    .lzma
-                    .reset(::core::ptr::addr_of_mut!(coder.options) as *const c_void);
-                coder.sequence = SEQ_LZMA;
-            }
-            6 => {
-                let in_start: size_t = *in_pos;
-                // The stream ends with an end marker (0x00), so at least one
-                // byte follows this chunk. Let the decoder read at most that
-                // byte past the end of the chunk: if it does, the input is
-                // corrupt. This keeps the decoder from turning the bytes of
-                // the next chunks into junk output.
-                let in_limit: size_t =
-                    *in_pos + core::cmp::min(in_size - *in_pos, coder.compressed_size + 1);
-                let ret: lzma_ret = coder.lzma.code(dict, input, in_pos, in_limit);
-                let in_used: size_t = (*in_pos).wrapping_sub(in_start);
-                if in_used > coder.compressed_size {
-                    return LZMA_DATA_ERROR;
-                }
-                coder.compressed_size = coder.compressed_size.wrapping_sub(in_used);
-                if ret != LZMA_STREAM_END {
-                    return ret;
-                }
-                if coder.compressed_size != 0 {
-                    return LZMA_DATA_ERROR;
-                }
-                coder.sequence = SEQ_CONTROL;
-            }
-            7 => {
-                dict_write(
-                    dict,
-                    input,
-                    in_pos,
-                    in_size,
-                    ::core::ptr::addr_of_mut!(coder.compressed_size),
-                );
-                if coder.compressed_size != 0 {
-                    return LZMA_OK;
-                }
-                coder.sequence = SEQ_CONTROL;
-            }
-            _ => return LZMA_PROG_ERROR,
         }
     }
-    LZMA_OK
 }
 pub(crate) unsafe fn lzma2_decoder_end(coder: &mut lzma_lzma2_coder, allocator: Allocator<'_>) {
     coder.lzma.end(allocator);
