@@ -2337,6 +2337,13 @@ unsafe fn rc_branch_matched(
 /// byte. Then nearly all bits are as expected, and it is best to have a branch on them.
 const DENSE_OUTPUT: size_t = 1000;
 
+/// Until there is this much output, have a branch on each bit as C does. A processor learns
+/// all branches of a small file that is decoded again and again, and then they cost less than
+/// waiting for the range decoder. For a file that is new to it, it would be faster without
+/// the branches, but there is no way to know. In a larger file there is too much to learn.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+const EARLY_OUTPUT: size_t = 2048;
+
 /// `lzma_decode_fast` for the last bytes of the input. It decodes a symbol in the same
 /// way, without looking for the end of the input after every bit. When the symbol turns
 /// out to end behind `rc_in_end`, it takes the symbol back. Everything is then as it was
@@ -2592,7 +2599,7 @@ unsafe fn decode_tail(
     };
     let dict_start = dict.pos;
     let mut ptr = start.cast_const();
-    let result = if coder.is_dense {
+    let result = if coder.is_dense || dict.full < EARLY_OUTPUT {
         lzma_decode_careful::<true>(coder, dict, rc, &mut ptr, end, enough)
     } else {
         lzma_decode_careful::<false>(coder, dict, rc, &mut ptr, end, enough)
