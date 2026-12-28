@@ -515,12 +515,12 @@ unsafe fn c_slice_mut<'a>(buf: *mut u8, size: size_t) -> &'a mut [u8] {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_crc32(buf: *const u8, size: size_t, crc: u32) -> u32 {
-    xz_core::check::crc32_fast::crc32(c_slice(buf, size), crc)
+    xz_core::check::crc32_fast::lzma_crc32(buf, size, crc)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn lzma_crc64(buf: *const u8, size: size_t, crc: u64) -> u64 {
-    xz_core::check::crc64_fast::crc64(c_slice(buf, size), crc)
+    xz_core::check::crc64_fast::lzma_crc64(buf, size, crc)
 }
 
 /*********************
