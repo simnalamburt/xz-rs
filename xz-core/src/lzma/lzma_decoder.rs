@@ -1,3 +1,5 @@
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use crate::common::common::copy_bytes;
 use crate::common::filter_chain::CoderChain;
 use crate::lz::lz_decoder::{lzma_lz_decoder_init, lzma_lz_decoder_memusage, lzma_lz_options};
 use crate::types::*;
@@ -8,6 +10,8 @@ use core::arch::x86_64::__m128i;
 #[cfg(target_arch = "x86_64")]
 use core::arch::x86_64::{_MM_HINT_T0, _mm_prefetch};
 use core::hint::select_unpredictable;
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+use core::mem::MaybeUninit;
 #[derive(Copy, Clone)]
 #[repr(C)]
 pub struct lzma_lzma1_decoder {
@@ -48,7 +52,18 @@ pub struct lzma_lzma1_decoder {
     pub limit: u32,
     pub offset: u32,
     pub len: u32,
+    /// The input that belongs to a symbol whose end has not come yet, and its length.
+    /// Only `lzma_decode_careful` leaves something here, with `sequence` at
+    /// `SEQ_IS_MATCH`.
+    pub tail: [u8; IN_REQUIRED],
+    pub tail_len: u32,
+    /// The last bytes of the input gave a lot of output each.
+    pub is_dense: bool,
 }
+/// LZMA_IN_REQUIRED from lzma_decoder.c. Decoding one symbol uses at most
+/// 22 probability bits and 26 direct bits, which the range coder normalizes
+/// out of no more than 20 input bytes.
+const IN_REQUIRED: usize = 20;
 pub type lzma_decoder_seq = c_uint;
 pub const SEQ_COPY: lzma_decoder_seq = 22;
 pub const SEQ_REP_LEN_BITTREE: lzma_decoder_seq = 21;
@@ -1249,6 +1264,9 @@ macro_rules! rc_bittree_rev4 {
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 macro_rules! rc_matched_literal_bit {
     ($load_next:expr) => {
+        rc_matched_literal_bit!($load_next, "")
+    };
+    ($load_next:expr, $log:expr) => {
         concat!(
             "cmp ${top_value}, {range:e}\n",
             "jae 8f\n",
@@ -1273,6 +1291,7 @@ macro_rules! rc_matched_literal_bit {
             "cmovae {prob:e}, {t0:e}\n",
             "sbb $-1, {symbol:e}\n",
             "shr ${move_bits}, {t0:e}\n",
+            $log,
             "sub {t0:e}, {prob:e}\n",
             "mov {prob:x}, ({probs_base}, {index:r}, 2)\n",
             $load_next,
@@ -1660,6 +1679,31 @@ unsafe fn rc_bittree_resumable(
     rc_in_end: *const u8,
     limit: u32,
 ) -> bool {
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    if limit == 1 << 8 && coder.symbol == 1 && rc_in_end.offset_from_unsigned(*rc_in_ptr) >= 8 {
+        // All of a literal is there. Other processors have `rc_bittree8!` with branches, and
+        // are faster below.
+        let probs = get_probs(coder);
+        let mut local_rc = *rc;
+        let mut local_ptr = *rc_in_ptr;
+        let symbol: u32;
+        rc_bittree8!(local_rc, local_ptr, probs, 0, symbol);
+        *rc = local_rc;
+        *rc_in_ptr = local_ptr;
+        coder.symbol = symbol;
+        return true;
+    }
+    rc_bittree_bits(coder, rc, rc_in_ptr, rc_in_end, limit)
+}
+
+#[inline(always)]
+unsafe fn rc_bittree_bits(
+    coder: &mut lzma_lzma1_decoder,
+    rc: &mut lzma_range_decoder,
+    rc_in_ptr: &mut *const u8,
+    rc_in_end: *const u8,
+    limit: u32,
+) -> bool {
     let probs = get_probs(coder);
     let mut local_rc = *rc;
     let mut local_ptr = *rc_in_ptr;
@@ -1685,6 +1729,28 @@ unsafe fn rc_bittree_resumable(
 /// number of decoded bits.
 #[inline(never)]
 unsafe fn rc_matched_literal_resumable(
+    coder: &mut lzma_lzma1_decoder,
+    rc: &mut lzma_range_decoder,
+    rc_in_ptr: &mut *const u8,
+    rc_in_end: *const u8,
+) -> bool {
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    if coder.symbol == 1 && rc_in_end.offset_from_unsigned(*rc_in_ptr) >= 8 {
+        let probs = get_probs(coder);
+        let mut local_rc = *rc;
+        let mut local_ptr = *rc_in_ptr;
+        let symbol: u32;
+        rc_matched_literal!(local_rc, local_ptr, probs, coder.len >> 1, symbol);
+        *rc = local_rc;
+        *rc_in_ptr = local_ptr;
+        coder.symbol = symbol;
+        return true;
+    }
+    rc_matched_literal_bits(coder, rc, rc_in_ptr, rc_in_end)
+}
+
+#[inline(always)]
+unsafe fn rc_matched_literal_bits(
     coder: &mut lzma_lzma1_decoder,
     rc: &mut lzma_range_decoder,
     rc_in_ptr: &mut *const u8,
@@ -2020,6 +2086,558 @@ unsafe fn lzma_decode_fast(
     (*coder).len = len;
     end
 }
+
+/// What `lzma_decode_careful` has changed for the symbol that it is decoding. When the
+/// input ends within the symbol, it puts back the old values.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+struct UndoLog {
+    /// Pairs of an index and the value that was there, eight for each part of a symbol.
+    entries: [[MaybeUninit<[u16; 2]>; 8]; UndoLog::PARTS],
+    bases: [MaybeUninit<*mut probability>; UndoLog::PARTS],
+    lens: [MaybeUninit<usize>; UndoLog::PARTS],
+    parts: usize,
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+impl UndoLog {
+    /// The bits that are not in a tree, the length, the slot of the distance, and the
+    /// rest of the distance.
+    const PARTS: usize = 4;
+
+    #[inline(always)]
+    fn new() -> Self {
+        Self {
+            entries: [[MaybeUninit::uninit(); 8]; Self::PARTS],
+            bases: [MaybeUninit::uninit(); Self::PARTS],
+            lens: [MaybeUninit::uninit(); Self::PARTS],
+            parts: 0,
+        }
+    }
+
+    /// Room for `len` probabilities that come after `base`.
+    #[inline(always)]
+    fn part(&mut self, base: *mut probability, len: usize) -> *mut [u16; 2] {
+        let part = self.parts;
+        self.bases[part].write(base);
+        self.lens[part].write(len);
+        self.parts = part + 1;
+        self.entries[part].as_mut_ptr().cast()
+    }
+
+    #[inline(never)]
+    unsafe fn undo(&mut self) {
+        for part in 0..self.parts {
+            let base = self.bases[part].assume_init();
+            for entry in &self.entries[part][..self.lens[part].assume_init()] {
+                let [index, old] = entry.assume_init();
+                *base.add(index as usize) = old;
+            }
+        }
+    }
+}
+
+/// One bit of `rc_logged_tree!`. `$log` is where in the log it goes.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+macro_rules! rc_logged_tree_bit {
+    ($log:literal, $load_next:expr, $choose_next:expr) => {
+        concat!(
+            "cmp ${top_value}, {range:e}\n",
+            "jae 8f\n",
+            "shl ${shift_bits}, {code:e}\n",
+            "mov ({in_ptr}), {code:l}\n",
+            "shl ${shift_bits}, {range:e}\n",
+            "inc {in_ptr}\n",
+            "8:\n",
+            "mov {range:e}, {t0:e}\n",
+            "shr ${bit_model_total_bits}, {range:e}\n",
+            "mov {symbol:x}, ",
+            $log,
+            "*4({log})\n",
+            "imul {prob:e}, {range:e}\n",
+            "mov {prob:x}, ",
+            $log,
+            "*4+2({log})\n",
+            "sub {range:e}, {t0:e}\n",
+            "mov {code:e}, {t1:e}\n",
+            $load_next,
+            "sub {range:e}, {code:e}\n",
+            "cmovae {t0:e}, {range:e}\n",
+            $choose_next,
+            "lea {bit_model_offset}({prob:r}), {t0:e}\n",
+            "cmovb {t1:e}, {code:e}\n",
+            "mov {symbol:e}, {t1:e}\n",
+            "cmovae {prob:e}, {t0:e}\n",
+            "lea ({symbol:r}, {symbol:r}), {symbol:e}\n",
+            "sbb $-1, {symbol:e}\n",
+            "shr ${move_bits}, {t0:e}\n",
+            "sub {t0:e}, {prob:e}\n",
+            "mov {prob:x}, ({probs_base}, {t1:r}, 2)\n",
+        )
+    };
+    ($log:literal) => {
+        concat!(
+            rc_logged_tree_bit!(
+                $log,
+                "movzwl ({probs_base}, {symbol:r}, 4), {next:e}\n",
+                "movzwl 2({probs_base}, {symbol:r}, 4), {t0:e}\ncmovae {t0:e}, {next:e}\n"
+            ),
+            "mov {next:e}, {prob:e}\n",
+        )
+    };
+}
+
+/// A bit tree like `rc_bittree8!`, but it keeps the old probabilities.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+macro_rules! rc_logged_tree {
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $undo:ident, $symbol:ident, $len:literal, [$($bit:literal)*], $last:literal) => {{
+        let probs_base: *mut probability = $probs_base;
+        core::arch::asm!(
+            "movzwl 2({probs_base}), {prob:e}",
+            "mov $1, {symbol:e}",
+            $(rc_logged_tree_bit!($bit),)*
+            rc_logged_tree_bit!($last, "", ""),
+            range = inout(reg) $rc.range,
+            code = inout(reg) $rc.code,
+            t0 = out(reg) _,
+            t1 = out(reg) _,
+            prob = out(reg) _,
+            next = out(reg) _,
+            symbol = out(reg) $symbol,
+            in_ptr = inout(reg) $rc_in_ptr,
+            probs_base = in(reg) probs_base,
+            log = in(reg) $undo.part(probs_base, $len),
+            top_value = const RC_TOP_VALUE,
+            shift_bits = const RC_SHIFT_BITS,
+            bit_model_total_bits = const RC_BIT_MODEL_TOTAL_BITS,
+            bit_model_offset = const RC_BIT_MODEL_OFFSET,
+            move_bits = const RC_MOVE_BITS,
+            options(att_syntax),
+        );
+    }};
+}
+
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+macro_rules! rc_matched_literal_log {
+    ($log:literal) => {
+        concat!(
+            "mov {index:x}, ",
+            $log,
+            "*4({log})\n",
+            "mov {prob:x}, ",
+            $log,
+            "*4+2({log})\n",
+        )
+    };
+}
+
+/// `rc_matched_literal!`, but it keeps the old probabilities.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+macro_rules! rc_logged_matched_literal {
+    ($rc:ident, $rc_in_ptr:ident, $probs_base:expr, $match_byte:expr, $undo:ident, $symbol:ident) => {{
+        let probs_base: *mut probability = $probs_base;
+        let match_byte: u32 = ($match_byte) as u32 | 0x100;
+        core::arch::asm!(
+            "mov {match_byte:e}, {index:e}",
+            "add {index:e}, {index:e}",
+            "and $0x100, {index:e}",
+            "add $0x101, {index:e}",
+            "movzwl ({probs_base}, {index:r}, 2), {prob:e}",
+            "mov $1, {symbol:e}",
+            rc_matched_literal_bit!(rc_matched_literal_load!(7, 2), rc_matched_literal_log!("0")),
+            rc_matched_literal_bit!(rc_matched_literal_load!(6, 3), rc_matched_literal_log!("1")),
+            rc_matched_literal_bit!(rc_matched_literal_load!(5, 4), rc_matched_literal_log!("2")),
+            rc_matched_literal_bit!(rc_matched_literal_load!(4, 5), rc_matched_literal_log!("3")),
+            rc_matched_literal_bit!(rc_matched_literal_load!(3, 6), rc_matched_literal_log!("4")),
+            rc_matched_literal_bit!(rc_matched_literal_load!(2, 7), rc_matched_literal_log!("5")),
+            rc_matched_literal_bit!(rc_matched_literal_load!(1, 8), rc_matched_literal_log!("6")),
+            rc_matched_literal_bit!("", rc_matched_literal_log!("7")),
+            range = inout(reg) $rc.range,
+            code = inout(reg) $rc.code,
+            t0 = out(reg) _,
+            t1 = out(reg) _,
+            prob = out(reg) _,
+            next = out(reg) _,
+            index = out(reg) _,
+            symbol = out(reg) $symbol,
+            match_byte = in(reg) match_byte,
+            in_ptr = inout(reg) $rc_in_ptr,
+            probs_base = in(reg) probs_base,
+            log = in(reg) $undo.part(probs_base, 8),
+            top_value = const RC_TOP_VALUE,
+            shift_bits = const RC_SHIFT_BITS,
+            bit_model_total_bits = const RC_BIT_MODEL_TOTAL_BITS,
+            bit_model_offset = const RC_BIT_MODEL_OFFSET,
+            move_bits = const RC_MOVE_BITS,
+            options(att_syntax),
+        );
+    }};
+}
+
+/// A bit tree with a branch on each bit, that keeps the old probabilities.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[inline(always)]
+unsafe fn rc_branch_tree<const BITS: usize>(
+    rc: &mut lzma_range_decoder,
+    rc_in_ptr: &mut *const u8,
+    probs: *mut probability,
+    log: *mut [u16; 2],
+) -> u32 {
+    let mut local_rc = *rc;
+    let mut local_ptr = *rc_in_ptr;
+    let mut symbol = 1;
+    for bit in 0..BITS {
+        let prob = probs.add(symbol as usize);
+        log.add(bit).write([symbol as u16, *prob]);
+        symbol = if rc_is_bit_0!(local_rc, local_ptr, prob) {
+            symbol << 1
+        } else {
+            (symbol << 1) + 1
+        };
+    }
+    *rc = local_rc;
+    *rc_in_ptr = local_ptr;
+    symbol
+}
+
+/// A literal after a match with a branch on each bit, that keeps the old probabilities.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[inline(always)]
+unsafe fn rc_branch_matched(
+    rc: &mut lzma_range_decoder,
+    rc_in_ptr: &mut *const u8,
+    probs: *mut probability,
+    match_byte: u8,
+    log: *mut [u16; 2],
+) -> u32 {
+    let mut local_rc = *rc;
+    let mut local_ptr = *rc_in_ptr;
+    let mut symbol = 1;
+    let mut offset = 0x100;
+    let mut match_bits = u32::from(match_byte);
+    for bit in 0..8 {
+        match_bits <<= 1;
+        let match_bit = match_bits & offset;
+        let index = offset + match_bit + symbol;
+        let prob = probs.add(index as usize);
+        log.add(bit).write([index as u16, *prob]);
+        if rc_is_bit_0!(local_rc, local_ptr, prob) {
+            symbol <<= 1;
+            offset &= !match_bit;
+        } else {
+            symbol = (symbol << 1) + 1;
+            offset &= match_bit;
+        }
+    }
+    *rc = local_rc;
+    *rc_in_ptr = local_ptr;
+    symbol
+}
+
+/// With more output than this for each byte of the input, there are several symbols in a
+/// byte. Then nearly all bits are as expected, and it is best to have a branch on them.
+const DENSE_OUTPUT: size_t = 1000;
+
+/// `lzma_decode_fast` for the last bytes of the input. It decodes a symbol in the same
+/// way, without looking for the end of the input after every bit. When the symbol turns
+/// out to end behind `rc_in_end`, it takes the symbol back. Everything is then as it was
+/// before that symbol, and the resumable code can decode the part of it that is there.
+///
+/// At least 20 bytes behind `rc_in_end` have to be readable.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[inline(never)]
+unsafe fn lzma_decode_careful<const DENSE: bool>(
+    coder: *mut lzma_lzma1_decoder,
+    dictptr: &mut lzma_dict,
+    rc_ref: &mut lzma_range_decoder,
+    rc_in_ptr_ref: &mut *const u8,
+    rc_in_end: *const u8,
+    rc_in_enough: *const u8,
+) -> FastLoopEnd {
+    let mut window = Window::new(dictptr);
+    let mut rc: lzma_range_decoder = *rc_ref;
+    let mut rc_in_ptr: *const u8 = *rc_in_ptr_ref;
+    let mut state: u32 = (*coder).state as u32;
+    let mut rep0: u32 = (*coder).rep0;
+    let mut rep1: u32 = (*coder).rep1;
+    let mut rep2: u32 = (*coder).rep2;
+    let mut rep3: u32 = (*coder).rep3;
+    let mut len: u32 = (*coder).len;
+    let mut undo = UndoLog::new();
+    let probs_start = coder.cast::<probability>();
+    let end: FastLoopEnd = loop {
+        *rc_ref = rc;
+        *rc_in_ptr_ref = rc_in_ptr;
+        if window.pos == window.limit || rc_in_ptr >= rc_in_enough {
+            break FastLoopEnd::Limit;
+        }
+        undo.parts = 0;
+        // Take back what this symbol has changed.
+        macro_rules! stop_if_too_long {
+            () => {
+                if rc_in_ptr > rc_in_end {
+                    undo.undo();
+                    break FastLoopEnd::Limit;
+                }
+            };
+        }
+        let flags = undo.part(probs_start, 0);
+        let mut flag_count = 0;
+        macro_rules! is_bit_0 {
+            ($prob:expr) => {{
+                let prob: *mut probability = $prob;
+                let index = prob.offset_from_unsigned(probs_start) as u16;
+                flags.add(flag_count).write([index, *prob]);
+                flag_count += 1;
+                undo.lens[0].write(flag_count);
+                rc_is_bit_0!(rc, rc_in_ptr, prob)
+            }};
+        }
+        macro_rules! tree {
+            ($bits:literal, $probs:ident, [$($log:literal)*], $last:literal) => {
+                if DENSE {
+                    let log = undo.part($probs, $bits);
+                    rc_branch_tree::<$bits>(&mut rc, &mut rc_in_ptr, $probs, log)
+                } else {
+                    let symbol: u32;
+                    rc_logged_tree!(rc, rc_in_ptr, $probs, undo, symbol, $bits, [$($log)*], $last);
+                    symbol
+                }
+            };
+        }
+        let pos_state: u32 = (window.offset() as u32) & (*coder).pos_mask;
+        let mut symbol: u32;
+        if is_bit_0!(decoder_is_match_row(coder, state).add(pos_state as usize)) {
+            let context = ((window.offset() << 8).wrapping_add(*window.pos.sub(1) as size_t)
+                & (*coder).literal_mask as size_t)
+                << (*coder).literal_context_bits;
+            let probs = (::core::ptr::addr_of_mut!((*coder).literal) as *mut probability)
+                .add((3_usize).wrapping_mul(context));
+            if state < LIT_STATES {
+                symbol = tree!(8, probs, ["0" "1" "2" "3" "4" "5" "6"], "7");
+                stop_if_too_long!();
+                state = if state <= STATE_SHORTREP_LIT_LIT {
+                    STATE_LIT_LIT
+                } else {
+                    state.wrapping_sub(3)
+                };
+            } else {
+                let match_byte = *window.at_distance(rep0);
+                if DENSE {
+                    let log = undo.part(probs, 8);
+                    symbol = rc_branch_matched(&mut rc, &mut rc_in_ptr, probs, match_byte, log);
+                } else {
+                    rc_logged_matched_literal!(rc, rc_in_ptr, probs, match_byte, undo, symbol);
+                }
+                stop_if_too_long!();
+                state = if state <= STATE_LIT_SHORTREP {
+                    state.wrapping_sub(3)
+                } else {
+                    state.wrapping_sub(6)
+                };
+            }
+            window.put(symbol as u8);
+            continue;
+        }
+        macro_rules! length {
+            ($len_decoder:expr) => {{
+                let len_decoder: *mut lzma_length_decoder = $len_decoder;
+                if is_bit_0!(::core::ptr::addr_of_mut!((*len_decoder).choice)) {
+                    let probs = length_low_row(len_decoder, pos_state);
+                    symbol = tree!(3, probs, ["0" "1"], "2");
+                    symbol - LEN_LOW_SYMBOLS + MATCH_LEN_MIN
+                } else if is_bit_0!(::core::ptr::addr_of_mut!((*len_decoder).choice2)) {
+                    let probs = length_mid_row(len_decoder, pos_state);
+                    symbol = tree!(3, probs, ["0" "1"], "2");
+                    symbol - LEN_MID_SYMBOLS + MATCH_LEN_MIN + LEN_LOW_SYMBOLS
+                } else {
+                    let probs = length_high_probs(len_decoder);
+                    symbol = tree!(8, probs, ["0" "1" "2" "3" "4" "5" "6"], "7");
+                    symbol - LEN_HIGH_SYMBOLS + MATCH_LEN_MIN + LEN_LOW_SYMBOLS + LEN_MID_SYMBOLS
+                }
+            }};
+        }
+        if is_bit_0!(decoder_is_rep_prob(coder, state)) {
+            let match_len = length!(::core::ptr::addr_of_mut!((*coder).match_len_decoder));
+            let dist_state = (match_len - MATCH_LEN_MIN).min(DIST_STATES - 1);
+            let probs = decoder_dist_slot_row(coder, dist_state);
+            symbol = tree!(6, probs, ["0" "1" "2" "3" "4"], "5");
+            let slot = symbol - DIST_SLOTS;
+            let mut distance = slot;
+            if slot >= DIST_MODEL_START {
+                let mut limit: u32 = (slot >> 1) - 1;
+                distance = 2 + (slot & 1);
+                let reversed;
+                let probs;
+                if slot < DIST_MODEL_END {
+                    distance <<= limit;
+                    reversed = false;
+                    probs = (::core::ptr::addr_of_mut!((*coder).pos_special) as *mut probability)
+                        .offset(distance as isize - slot as isize - 1);
+                } else {
+                    limit -= ALIGN_BITS;
+                    rc_direct!(rc, rc_in_ptr, distance, limit);
+                    distance <<= ALIGN_BITS;
+                    limit = ALIGN_BITS;
+                    reversed = true;
+                    probs = ::core::ptr::addr_of_mut!((*coder).pos_align) as *mut probability;
+                }
+                let log = undo.part(probs, limit as usize);
+                let mut tree = 1;
+                let mut low_bits = 0;
+                for shift in 0..limit {
+                    let index = if reversed {
+                        low_bits + (1 << shift)
+                    } else {
+                        tree
+                    };
+                    let prob = probs.add(index as usize);
+                    log.add(shift as usize).write([index as u16, *prob]);
+                    rc_normalize!(rc, rc_in_ptr);
+                    let bit = rc_bit(&mut rc, prob) as u32;
+                    tree = (tree << 1) + bit;
+                    low_bits += bit << shift;
+                }
+                distance = distance.wrapping_add(low_bits);
+            }
+            stop_if_too_long!();
+            len = match_len;
+            state = if state < LIT_STATES {
+                STATE_LIT_MATCH
+            } else {
+                STATE_NONLIT_MATCH
+            };
+            (rep0, rep1, rep2, rep3) = (distance, rep0, rep1, rep2);
+            if rep0 == UINT32_MAX {
+                *rc_ref = rc;
+                *rc_in_ptr_ref = rc_in_ptr;
+                break FastLoopEnd::EndMarker;
+            }
+            if unlikely(!window.is_distance_valid(rep0)) {
+                *rc_ref = rc;
+                *rc_in_ptr_ref = rc_in_ptr;
+                break FastLoopEnd::Corrupt;
+            }
+        } else {
+            if unlikely(!window.is_distance_valid(0)) {
+                stop_if_too_long!();
+                *rc_ref = rc;
+                *rc_in_ptr_ref = rc_in_ptr;
+                break FastLoopEnd::Corrupt;
+            }
+            let mut reps = (rep0, rep1, rep2, rep3);
+            if is_bit_0!(decoder_is_rep0_prob(coder, state)) {
+                if is_bit_0!(decoder_is_rep0_long_row(coder, state).add(pos_state as usize)) {
+                    stop_if_too_long!();
+                    state = if state < LIT_STATES {
+                        STATE_LIT_SHORTREP
+                    } else {
+                        STATE_NONLIT_REP
+                    };
+                    window.put(*window.at_distance(rep0));
+                    continue;
+                }
+            } else if is_bit_0!(decoder_is_rep1_prob(coder, state)) {
+                reps = (rep1, rep0, rep2, rep3);
+            } else if is_bit_0!(decoder_is_rep2_prob(coder, state)) {
+                reps = (rep2, rep0, rep1, rep3);
+            } else {
+                reps = (rep3, rep0, rep1, rep2);
+            }
+            let match_len = length!(::core::ptr::addr_of_mut!((*coder).rep_len_decoder));
+            stop_if_too_long!();
+            len = match_len;
+            (rep0, rep1, rep2, rep3) = reps;
+            state = state_after_long_rep(state) as u32;
+        }
+        if window.repeat(rep0, &mut len) {
+            *rc_ref = rc;
+            *rc_in_ptr_ref = rc_in_ptr;
+            break FastLoopEnd::Copy;
+        }
+    };
+    dictptr.pos = window.offset();
+    (*coder).state = state as lzma_lzma_state;
+    (*coder).rep0 = rep0;
+    (*coder).rep1 = rep1;
+    (*coder).rep2 = rep2;
+    (*coder).rep3 = rep3;
+    (*coder).len = len;
+    end
+}
+/// Decode the last bytes of the input with `lzma_decode_careful`. `None` when all of the
+/// input is used and the next symbol needs more.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+#[inline(never)]
+unsafe fn decode_tail(
+    coder: &mut lzma_lzma1_decoder,
+    dict: &mut lzma_dict,
+    rc: &mut lzma_range_decoder,
+    rc_in_ptr: &mut *const u8,
+    rc_in_end: *const u8,
+) -> Option<FastLoopEnd> {
+    // From a copy, because there have to be bytes to read behind the end. Before this
+    // input comes what an earlier call has left.
+    let avail = rc_in_end.offset_from_unsigned(*rc_in_ptr);
+    let before = coder.tail_len as usize;
+    let used = avail.min(IN_REQUIRED);
+    let mut bytes = [0u8; 3 * IN_REQUIRED + 4];
+    let start = bytes.as_mut_ptr();
+    copy_bytes(coder.tail.as_ptr(), start, before);
+    copy_bytes(*rc_in_ptr, start.add(before), used);
+    let end = start.add(before + used).cast_const();
+    let enough = if used == avail {
+        end.wrapping_add(1)
+    } else {
+        start.add(before).cast_const()
+    };
+    let dict_start = dict.pos;
+    let mut ptr = start.cast_const();
+    let result = if coder.is_dense {
+        lzma_decode_careful::<true>(coder, dict, rc, &mut ptr, end, enough)
+    } else {
+        lzma_decode_careful::<false>(coder, dict, rc, &mut ptr, end, enough)
+    };
+    let left = end.offset_from_unsigned(ptr);
+    coder.is_dense = dict.pos - dict_start > DENSE_OUTPUT * used as size_t;
+    if used == avail && matches!(result, FastLoopEnd::Limit) && dict.pos != dict.limit {
+        copy_bytes(ptr, coder.tail.as_mut_ptr(), left);
+        coder.tail_len = left as u32;
+        *rc_in_ptr = rc_in_end;
+        return None;
+    }
+    coder.tail_len = 0;
+    *rc_in_ptr = rc_in_ptr.add(used - left);
+    Some(result)
+}
+
+/// Give `tail` to the resumable code. This is for a call without room in the output, where
+/// C goes on with the bits of a symbol until it has to write.
+#[cold]
+#[inline(never)]
+unsafe fn decode_tail_bit_by_bit(coder: &mut lzma_lzma1_decoder, dict: *mut lzma_dict) {
+    let tail = coder.tail;
+    let tail_len = coder.tail_len as size_t;
+    let mut tail_pos = 0;
+    coder.tail_len = 0;
+    let ret = lzma_decode(
+        coder,
+        dict,
+        tail.as_ptr(),
+        &mut tail_pos,
+        tail_len,
+        tail_len,
+    );
+    debug_assert!(ret == LZMA_OK && tail_pos == tail_len);
+}
+
+#[inline(always)]
+fn has_tail(coder: &lzma_lzma1_decoder) -> bool {
+    coder.tail_len != 0
+}
+
+/// With less input than this, it is faster to decode bit by bit.
+const CAREFUL_MIN: usize = 3;
+
 /// Decode until the input, the output or the data ends.
 ///
 /// `lzma_decode_fast` does nearly all of the work. The code here decodes what is
@@ -2050,6 +2668,60 @@ pub(crate) unsafe fn lzma_decode(
             return LZMA_OK;
         }
     }
+    if in_readable - *in_pos < CAREFUL_MIN as size_t && !has_tail(coder) && !coder.is_dense {
+        return decode_short(coder, dictptr, input, in_pos, in_size, in_readable);
+    }
+    decode_long(coder, dictptr, input, in_pos, in_size, in_readable)
+}
+
+// These are functions of their own because in one function, they would have to share the
+// registers.
+#[inline(never)]
+unsafe fn decode_long(
+    coder: &mut lzma_lzma1_decoder,
+    dictptr: *mut lzma_dict,
+    input: *const u8,
+    in_pos: *mut size_t,
+    in_size: size_t,
+    in_readable: size_t,
+) -> lzma_ret {
+    decode_symbols::<true>(coder, dictptr, input, in_pos, in_size, in_readable)
+}
+
+#[inline(never)]
+unsafe fn decode_short(
+    coder: &mut lzma_lzma1_decoder,
+    dictptr: *mut lzma_dict,
+    input: *const u8,
+    in_pos: *mut size_t,
+    in_size: size_t,
+    in_readable: size_t,
+) -> lzma_ret {
+    decode_symbols::<false>(coder, dictptr, input, in_pos, in_size, in_readable)
+}
+
+/// What `lzma_decode` does. Without `LONG` there is so little input that neither
+/// `lzma_decode_fast` nor `lzma_decode_careful` is of use.
+#[inline(always)]
+unsafe fn decode_symbols<const LONG: bool>(
+    coder: &mut lzma_lzma1_decoder,
+    dictptr: *mut lzma_dict,
+    input: *const u8,
+    in_pos: *mut size_t,
+    in_size: size_t,
+    in_readable: size_t,
+) -> lzma_ret {
+    if LONG && unlikely(has_tail(coder)) {
+        if *in_pos == in_size {
+            return LZMA_OK;
+        }
+        if (*dictptr).pos == (*dictptr).limit {
+            decode_tail_bit_by_bit(coder, dictptr);
+        }
+    }
+    #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+    let careful =
+        LONG && (in_size - *in_pos >= CAREFUL_MIN as size_t || coder.is_dense || has_tail(coder));
     let init_ret: lzma_ret =
         rc_read_init(::core::ptr::addr_of_mut!(coder.rc), input, in_pos, in_size);
     if init_ret != LZMA_STREAM_END {
@@ -2062,22 +2734,19 @@ pub(crate) unsafe fn lzma_decode(
     let dict_start: size_t = dict.pos;
     let mut rc: lzma_range_decoder = coder.rc;
     let mut rc_in_ptr: *const u8 = input.add(*in_pos);
+    let rc_in_start = rc_in_ptr;
     let rc_in_end: *const u8 = input.add(in_size);
-    // LZMA_IN_REQUIRED from lzma_decoder.c. Decoding one symbol uses at most
-    // 22 probability bits and 26 direct bits, which the range coder normalizes
-    // out of no more than 20 input bytes. lzma_decode_fast reads and advances
-    // rc_in_ptr without ever comparing it against rc_in_end, so the soundness
-    // of every unsafe read there rests on this reservation alone.
-    // The bound is taken from the C source as-is and is not re-derived here.
+    // lzma_decode_fast reads and advances rc_in_ptr without ever comparing it against
+    // rc_in_end, so the soundness of every unsafe read there rests on this reservation
+    // alone. The bound is taken from the C source as-is and is not re-derived here.
     //
     // A symbol can begin right at `in_size`, as the range coder doesn't need a new
     // byte for every one of them. When a symbol turns out to end behind `in_size`,
     // it is taken back below.
-    const IN_REQUIRED: size_t = 20;
-    let rc_in_fast_end: *const u8 = if in_readable - *in_pos <= IN_REQUIRED {
+    let rc_in_fast_end: *const u8 = if in_readable - *in_pos <= IN_REQUIRED as size_t {
         rc_in_ptr
     } else {
-        input.add((in_readable - IN_REQUIRED).min(in_size + 1))
+        input.add((in_readable - IN_REQUIRED as size_t).min(in_size + 1))
     };
     let mut might_finish_without_eopm: bool = false;
     if coder.uncompressed_size != LZMA_VLI_UNKNOWN
@@ -2114,15 +2783,39 @@ pub(crate) unsafe fn lzma_decode(
         // rc_bit_safe in range_decoder.h, repeated until `symbol` is complete.
         macro_rules! bittree {
             ($limit:expr, $sequence:expr) => {
-                if !rc_bittree_resumable(coder, &mut rc, &mut rc_in_ptr, rc_in_end, $limit) {
+                let done = if LONG {
+                    rc_bittree_resumable(coder, &mut rc, &mut rc_in_ptr, rc_in_end, $limit)
+                } else {
+                    rc_bittree_bits(coder, &mut rc, &mut rc_in_ptr, rc_in_end, $limit)
+                };
+                if !done {
                     pause!($sequence);
+                }
+            };
+        }
+
+        // What to do when `lzma_decode_fast` or `lzma_decode_careful` returned.
+        macro_rules! fast_loop_end {
+            ($end:expr) => {
+                match $end {
+                    FastLoopEnd::Limit => {}
+                    FastLoopEnd::Copy => pause!(SEQ_COPY),
+                    FastLoopEnd::EndMarker => {
+                        if !coder.eopm_is_valid {
+                            break LZMA_DATA_ERROR;
+                        }
+                        sequence = SEQ_EOPM;
+                        continue;
+                    }
+                    FastLoopEnd::Corrupt => break LZMA_DATA_ERROR,
                 }
             };
         }
 
         match sequence {
             SEQ_NORMALIZE | SEQ_IS_MATCH => {
-                if rc_in_ptr < rc_in_fast_end && dict.pos != dict.limit {
+                if LONG && rc_in_ptr < rc_in_fast_end && dict.pos != dict.limit && !has_tail(coder)
+                {
                     let mut last_symbol_pos: size_t = 0;
                     let end = lzma_decode_fast(
                         coder,
@@ -2140,17 +2833,14 @@ pub(crate) unsafe fn lzma_decode(
                         rc_in_ptr = rc_in_end;
                         pause!(SEQ_IS_MATCH);
                     }
-                    match end {
-                        FastLoopEnd::Limit => {}
-                        FastLoopEnd::Copy => pause!(SEQ_COPY),
-                        FastLoopEnd::EndMarker => {
-                            if !coder.eopm_is_valid {
-                                break LZMA_DATA_ERROR;
-                            }
-                            sequence = SEQ_EOPM;
-                            continue;
-                        }
-                        FastLoopEnd::Corrupt => break LZMA_DATA_ERROR,
+                    fast_loop_end!(end);
+                }
+                #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+                if LONG && careful && dict.pos != dict.limit {
+                    match decode_tail(coder, dict, &mut rc, &mut rc_in_ptr, rc_in_end) {
+                        None => pause!(SEQ_IS_MATCH),
+                        Some(FastLoopEnd::Limit) if dict.pos != dict.limit => continue,
+                        Some(end) => fast_loop_end!(end),
                     }
                 }
 
@@ -2204,7 +2894,12 @@ pub(crate) unsafe fn lzma_decode(
                 sequence = SEQ_LITERAL_WRITE;
             }
             SEQ_LITERAL_MATCHED => {
-                if !rc_matched_literal_resumable(coder, &mut rc, &mut rc_in_ptr, rc_in_end) {
+                let done = if LONG {
+                    rc_matched_literal_resumable(coder, &mut rc, &mut rc_in_ptr, rc_in_end)
+                } else {
+                    rc_matched_literal_bits(coder, &mut rc, &mut rc_in_ptr, rc_in_end)
+                };
+                if !done {
                     pause!(SEQ_LITERAL_MATCHED);
                 }
                 sequence = SEQ_LITERAL_WRITE;
@@ -2468,6 +3163,10 @@ pub(crate) unsafe fn lzma_decode(
         }
     };
 
+    if unlikely(dict.pos - dict_start > DENSE_OUTPUT) && !(LONG && has_tail(coder)) {
+        let used = rc_in_ptr.offset_from_unsigned(rc_in_start) as size_t;
+        coder.is_dense = dict.pos - dict_start > DENSE_OUTPUT * used;
+    }
     dict.limit = dict_limit;
     dict.full = dict_full(dict);
     coder.rc = rc;
@@ -2538,6 +3237,8 @@ pub(crate) unsafe fn lzma_decoder_reset(coder: &mut lzma_lzma1_decoder, opt: *co
     coder.limit = 0;
     coder.offset = 0;
     coder.len = 0;
+    coder.tail_len = 0;
+    coder.is_dense = false;
 }
 pub unsafe fn lzma_lzma_decoder_create(
     lz: *mut lzma_lz_decoder,
