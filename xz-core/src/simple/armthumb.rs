@@ -1,46 +1,66 @@
 use crate::common::filter_chain::CoderChain;
 use crate::types::*;
-fn armthumb_code_impl(now_pos: u32, is_encoder: bool, buffer: &mut [u8]) -> size_t {
-    if buffer.len() < 4 {
-        return 0;
+/// The halfwords of a block that `has_call` tests.
+const BLOCK: usize = 16;
+/// Whether BL begins at one of the first `BLOCK` halfwords of `bytes`. There is no branch
+/// in the loop, and LLVM turns it into vector code.
+#[inline(always)]
+fn has_call(bytes: &[u8; 2 * BLOCK + 2]) -> bool {
+    // SAFETY: both arrays lie in `bytes`. With loads of single bytes, LLVM makes slow code.
+    let (first, second) = unsafe {
+        (
+            bytes.as_ptr().cast::<[u16; BLOCK]>().read_unaligned(),
+            bytes
+                .as_ptr()
+                .add(2)
+                .cast::<[u16; BLOCK]>()
+                .read_unaligned(),
+        )
+    };
+    let mut found = 0;
+    for (first, second) in first.iter().zip(&second) {
+        // 0 when both halves are those of BL
+        let other = (u16::from_le(*first) ^ 0xf000 | u16::from_le(*second) ^ 0xf800) & 0xf800;
+        found |= u16::from(other == 0);
     }
-    let size = buffer.len() - 4;
-    let ptr = buffer.as_mut_ptr();
-    let mut i: size_t = 0;
-    while i <= size {
-        let cur = unsafe { ptr.add(i) };
-        let b1 = unsafe { *cur.add(1) };
-        let b3 = unsafe { *cur.add(3) };
-        if b1 & 0xf8 == 0xf0 && b3 & 0xf8 == 0xf8 {
-            let mut src: u32 = unsafe {
-                (b1 as u32 & 7) << 19
-                    | (*cur as u32) << 11
-                    | (b3 as u32 & 7) << 8
-                    | *cur.add(2) as u32
-            };
-            src <<= 1;
-            let dest = if is_encoder {
-                now_pos
-                    .wrapping_add(i as u32)
-                    .wrapping_add(4)
-                    .wrapping_add(src)
-            } else {
-                src.wrapping_sub(now_pos.wrapping_add(i as u32).wrapping_add(4))
-            };
-            let dest = dest >> 1;
-            unsafe {
-                *cur.add(1) = (0xf0 | dest >> 19 & 0x7) as u8;
-                *cur = (dest >> 11) as u8;
-                *cur.add(3) = (0xf8 | dest >> 8 & 0x7) as u8;
-                *cur.add(2) = dest as u8;
+    found != 0
+}
+fn armthumb_code_impl(now_pos: u32, is_encoder: bool, buffer: &mut [u8]) -> size_t {
+    let mut i = 0;
+    // Where the search for the next BL has to begin again
+    let mut next_test = 0;
+    loop {
+        while i >= next_test
+            && let Some(block) = buffer[i..].first_chunk()
+        {
+            next_test = i + 2 * BLOCK;
+            if has_call(block) {
+                break;
             }
+            i = next_test;
+        }
+        let Some(pair) = buffer[i..].first_chunk_mut::<4>() else {
+            return i as size_t;
+        };
+        // Test single bytes. When the application gives one byte at a time, a load of all
+        // four would have to wait until they are in the cache.
+        if pair[1] & 0xf8 == 0xf0 && pair[3] & 0xf8 == 0xf8 {
+            let instr = u32::from_le_bytes(*pair);
+            let src = ((instr & 0x7ff) << 11 | instr >> 16 & 0x7ff) << 1;
+            let pc = now_pos.wrapping_add(i as u32).wrapping_add(4);
+            let dest = if is_encoder {
+                src.wrapping_add(pc)
+            } else {
+                src.wrapping_sub(pc)
+            } >> 1;
+            let instr = 0xf800f000 | (dest & 0x7ff) << 16 | dest >> 11 & 0x7ff;
+            *pair = instr.to_le_bytes();
             i += 2;
         }
         i += 2;
     }
-    i
 }
-unsafe fn armthumb_code(
+pub(super) unsafe fn armthumb_code(
     _simple: *mut c_void,
     now_pos: u32,
     is_encoder: bool,

@@ -37,6 +37,30 @@ unsafe fn write32be_at(buffer: &mut [u8], offset: usize, value: u32) {
         value,
     );
 }
+/// Returns the position of the next JAL with rd=x1 or AUIPC at or after `i`, or
+/// a number that is greater than `last` if there is none until `last`.
+///
+/// # Safety
+/// `i` must be at most `last`, and `last + 8` bytes must be readable at `ptr`.
+#[inline(always)]
+unsafe fn find_jal_or_auipc(ptr: *const u8, mut i: size_t, last: size_t) -> size_t {
+    // One 16-bit lane for every position, holding the first byte of an instruction
+    const ONES: u64 = 0x0001_0001_0001_0001;
+    loop {
+        let bytes = u64::from_le(ptr.add(i).cast::<u64>().read_unaligned());
+        let jal = bytes & (0xff * ONES) ^ (0xef * ONES);
+        let auipc = bytes & (0x7f * ONES) ^ (0x17 * ONES);
+        // Subtracting from 0x100 leaves bit 8 set only where the lane is zero.
+        let found = (0x100 * ONES - jal | 0x100 * ONES - auipc) & (0x100 * ONES);
+        if found != 0 {
+            return i + (found.trailing_zeros() / 8 - 1) as size_t;
+        }
+        i += 8;
+        if i > last {
+            return i;
+        }
+    }
+}
 fn riscv_encode_impl(now_pos: u32, buffer: &mut [u8]) -> size_t {
     if buffer.len() < 8 {
         return 0;
@@ -45,6 +69,13 @@ fn riscv_encode_impl(now_pos: u32, buffer: &mut [u8]) -> size_t {
     let ptr = buffer.as_mut_ptr();
     let mut i: size_t = 0;
     while i <= size {
+        // SAFETY: size is eight less than the length of the buffer.
+        i = unsafe { find_jal_or_auipc(ptr, i, size) };
+        if i > size {
+            // The search looks past the last position to filter.
+            i = (size & !1) + 2;
+            break;
+        }
         let mut inst: u32 = unsafe { *ptr.add(i) as u32 };
         if inst == 0xef {
             let b1: u32 = unsafe { *ptr.add(i + 1) as u32 };
@@ -148,6 +179,13 @@ fn riscv_decode_impl(now_pos: u32, buffer: &mut [u8]) -> size_t {
     let ptr = buffer.as_mut_ptr();
     let mut i: size_t = 0;
     while i <= size {
+        // SAFETY: size is eight less than the length of the buffer.
+        i = unsafe { find_jal_or_auipc(ptr, i, size) };
+        if i > size {
+            // The search looks past the last position to filter.
+            i = (size & !1) + 2;
+            break;
+        }
         let mut inst: u32 = unsafe { *ptr.add(i) as u32 };
         if inst == 0xef {
             let b1: u32 = unsafe { *ptr.add(i + 1) as u32 };

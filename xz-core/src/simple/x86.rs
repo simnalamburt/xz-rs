@@ -16,14 +16,21 @@ fn is_call_or_jmp(b: u8) -> bool {
 /// `size + 4` bytes must be readable at `ptr`.
 #[inline(always)]
 unsafe fn find_call_or_jmp(ptr: *const u8, mut i: size_t, size: size_t) -> size_t {
-    // Four more bytes can always be read, so i < size is tested for every fifth.
-    while i < size {
-        for offset in 0..5 {
-            if is_call_or_jmp(*ptr.add(i + offset)) {
-                return i + offset;
-            }
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+    while i + 4 <= size {
+        let bytes = u64::from_le(ptr.add(i).cast::<u64>().read_unaligned());
+        // A byte of it is zero where is_call_or_jmp is true. Only the lowest zero byte
+        // is found reliably, which is the one that is needed.
+        let zero = bytes & !ONES ^ u64::from_ne_bytes([0xe8; 8]);
+        let found = zero.wrapping_sub(ONES) & !zero & HIGHS;
+        if found != 0 {
+            return i + (found.trailing_zeros() / 8) as size_t;
         }
-        i += 5;
+        i += 8;
+    }
+    while i < size && !is_call_or_jmp(*ptr.add(i)) {
+        i += 1;
     }
     i
 }
