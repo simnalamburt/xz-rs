@@ -35,6 +35,42 @@ pub unsafe fn lzma_alloc_object<T>(allocator: Allocator<'_>) -> *mut T {
     debug_assert!(core::mem::align_of::<T>() <= 16);
     crate::alloc::internal_alloc_object::<T>(allocator)
 }
+/// Copy `size` bytes, a few of them without a call to `memcpy`. An application that reads
+/// or writes a few bytes at a time spends much of its time on that call.
+///
+/// # Safety
+///
+/// As for [`core::ptr::copy_nonoverlapping`].
+#[inline(always)]
+pub(crate) unsafe fn copy_bytes(src: *const u8, dst: *mut u8, size: usize) {
+    #[inline(always)]
+    unsafe fn ends<T: Copy>(src: *const u8, dst: *mut u8, size: usize) {
+        let last = size - core::mem::size_of::<T>();
+        let start = src.cast::<T>().read_unaligned();
+        let end = src.add(last).cast::<T>().read_unaligned();
+        dst.cast::<T>().write_unaligned(start);
+        dst.add(last).cast::<T>().write_unaligned(end);
+    }
+    if size <= 16 {
+        if size >= 8 {
+            ends::<u64>(src, dst, size);
+        } else if size >= 4 {
+            ends::<u32>(src, dst, size);
+        } else if size >= 2 {
+            ends::<u16>(src, dst, size);
+        } else if size == 1 {
+            *dst = *src;
+        }
+    } else if size <= 32 {
+        ends::<u128>(src, dst, size);
+    } else if size <= 64 {
+        ends::<u128>(src, dst, 32);
+        ends::<u128>(src.add(size - 32), dst.add(size - 32), 32);
+    } else {
+        core::ptr::copy_nonoverlapping(src, dst, size);
+    }
+}
+
 pub unsafe fn lzma_bufcpy(
     input: *const u8,
     in_pos: *mut size_t,
@@ -46,30 +82,16 @@ pub unsafe fn lzma_bufcpy(
     if *in_pos > in_size || *out_pos > out_size {
         return 0;
     }
-    if (input.is_null() && *in_pos != in_size) || (out.is_null() && *out_pos != out_size) {
+    let copy_size = (in_size - *in_pos).min(out_size - *out_pos);
+    if copy_size == 0 || input.is_null() || out.is_null() {
         return 0;
     }
-    debug_assert!(!input.is_null() || *in_pos == in_size);
-    debug_assert!(!out.is_null() || *out_pos == out_size);
-    debug_assert!(*in_pos <= in_size);
-    debug_assert!(*out_pos <= out_size);
-
-    let in_avail: size_t = in_size - *in_pos;
-    let out_avail: size_t = out_size - *out_pos;
-    let copy_size: size_t = if in_avail < out_avail {
-        in_avail
-    } else {
-        out_avail
-    };
-    if copy_size > 0 {
-        core::ptr::copy_nonoverlapping(
-            input.add(*in_pos) as *const u8,
-            out.add(*out_pos) as *mut u8,
-            copy_size,
-        );
-    }
+    // The positions first: then little is left to keep during a call to `memcpy`.
+    let src = input.add(*in_pos);
+    let dst = out.add(*out_pos);
     *in_pos += copy_size;
     *out_pos += copy_size;
+    copy_bytes(src, dst, copy_size);
     copy_size
 }
 /// Frees what `next` holds unless `$func` set it up in an earlier call, and marks `next`
@@ -150,7 +172,14 @@ pub unsafe fn lzma_strm_init(strm: &mut lzma_stream) -> lzma_ret {
     (*(*strm).internal).avail_in = 0;
     LZMA_OK
 }
+#[inline(always)]
 pub unsafe fn lzma_code(strm: &mut lzma_stream, action: lzma_action) -> lzma_ret {
+    code_stream(strm, action)
+}
+/// `lzma_code` with a pointer: from a reference, LLVM knows that the call of the coder
+/// leaves `*strm` as it is, and saves four more registers to keep what it holds.
+#[inline(never)]
+unsafe fn code_stream(strm: *mut lzma_stream, action: lzma_action) -> lzma_ret {
     if (*strm).next_in.is_null() && (*strm).avail_in != 0
         || (*strm).next_out.is_null() && (*strm).avail_out != 0
         || (*strm).internal.is_null()
@@ -175,7 +204,7 @@ pub unsafe fn lzma_code(strm: &mut lzma_stream, action: lzma_action) -> lzma_ret
     // Most calls continue and don't end anything. The two tests for that keep the time
     // for a call low, which matters when the caller has only a few bytes each time.
     if (*(*strm).internal).sequence != ISEQ_RUN || action != LZMA_RUN {
-        let ret = begin_action(strm, action);
+        let ret = begin_action(&mut *strm, action);
         if ret != LZMA_OK {
             return ret;
         }
@@ -183,7 +212,7 @@ pub unsafe fn lzma_code(strm: &mut lzma_stream, action: lzma_action) -> lzma_ret
     let mut in_pos: size_t = 0;
     let mut out_pos: size_t = 0;
     let ret: lzma_ret = (*(*strm).internal).next.code(
-        lzma_stream_allocator(strm),
+        lzma_stream_allocator(&*strm),
         (*strm).next_in,
         ::core::ptr::addr_of_mut!(in_pos),
         (*strm).avail_in,
@@ -192,22 +221,18 @@ pub unsafe fn lzma_code(strm: &mut lzma_stream, action: lzma_action) -> lzma_ret
         (*strm).avail_out,
         action,
     );
-    if in_pos > 0 {
-        (*strm).next_in = (*strm).next_in.add(in_pos);
-        (*strm).avail_in -= in_pos;
-        (*strm).total_in = (*strm).total_in.wrapping_add(in_pos as u64);
-    }
-    if out_pos > 0 {
-        (*strm).next_out = (*strm).next_out.add(out_pos);
-        (*strm).avail_out -= out_pos;
-        (*strm).total_out = (*strm).total_out.wrapping_add(out_pos as u64);
-    }
+    (*strm).next_in = (*strm).next_in.wrapping_add(in_pos);
+    (*strm).avail_in -= in_pos;
+    (*strm).total_in = (*strm).total_in.wrapping_add(in_pos as u64);
+    (*strm).next_out = (*strm).next_out.wrapping_add(out_pos);
+    (*strm).avail_out -= out_pos;
+    (*strm).total_out = (*strm).total_out.wrapping_add(out_pos as u64);
     (*(*strm).internal).avail_in = (*strm).avail_in;
     if ret == LZMA_OK && (in_pos != 0 || out_pos != 0) {
         (*(*strm).internal).allow_buf_error = false;
         return LZMA_OK;
     }
-    end_action(strm, ret)
+    end_action(&mut *strm, ret)
 }
 /// Check that `action` is allowed after the ones of the calls before.
 #[inline(never)]
@@ -364,4 +389,22 @@ pub unsafe fn lzma_memlimit_set(strm: &mut lzma_stream, mut new_memlimit: u64) -
     }
     (*(*strm).internal).next.set_memlimit(new_memlimit);
     LZMA_OK
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_bytes_copies_every_size() {
+        let from: [u8; 100] = core::array::from_fn(|i| i as u8 + 1);
+        for size in 0..99 {
+            let mut to = [0; 100];
+            // SAFETY: both arrays have more than `size` bytes after the first one.
+            unsafe { copy_bytes(from.as_ptr().add(1), to.as_mut_ptr().add(1), size) };
+            assert_eq!(to[1..=size], from[1..=size]);
+            assert_eq!(to[0], 0);
+            assert!(to[size + 1..].iter().all(|&byte| byte == 0));
+        }
+    }
 }

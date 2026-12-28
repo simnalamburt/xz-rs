@@ -794,7 +794,43 @@ unsafe fn finish_lzma_stream(
     }
     LZMA_STREAM_END
 }
+/// Whether the current LZMA2 chunk has no space for another symbol.
+#[inline(always)]
+unsafe fn is_chunk_full(
+    coder: *const lzma_lzma1_encoder,
+    mf: *const lzma_mf,
+    out_pos: *const size_t,
+    limit: u32,
+) -> bool {
+    limit != UINT32_MAX
+        && ((*mf).read_pos - (*mf).read_ahead >= limit
+            || (*out_pos as u64) + rc_pending(::core::ptr::addr_of!((*coder).rc))
+                >= (LZMA2_CHUNK_MAX - LOOP_INPUT_MAX) as u64)
+}
+#[inline(always)]
 pub unsafe fn lzma_lzma_encode(
+    coder: *mut lzma_lzma1_encoder,
+    mf: *mut lzma_mf,
+    out: *mut u8,
+    out_pos: *mut size_t,
+    out_size: size_t,
+    limit: u32,
+) -> lzma_ret {
+    // The answer of `encode_symbols` when it has to wait for more input. It has much to
+    // save and load, which matters when the application gives one byte at a time.
+    if (*mf).read_pos >= (*mf).read_limit
+        && (*mf).action == LZMA_RUN
+        && (*coder).is_initialized
+        && !(*coder).is_flushed
+        && (*coder).rc.count == 0
+        && !is_chunk_full(coder, mf, out_pos, limit)
+    {
+        return LZMA_OK;
+    }
+    encode_symbols(coder, mf, out, out_pos, out_size, limit)
+}
+#[inline(never)]
+unsafe fn encode_symbols(
     coder: *mut lzma_lzma1_encoder,
     mf: *mut lzma_mf,
     out: *mut u8,
@@ -813,10 +849,7 @@ pub unsafe fn lzma_lzma_encode(
         return LZMA_STREAM_END;
     }
     loop {
-        if limit != UINT32_MAX
-            && ((*mf).read_pos - (*mf).read_ahead >= limit
-                || (*out_pos as u64) + rc_pending(rc) >= (LZMA2_CHUNK_MAX - LOOP_INPUT_MAX) as u64)
-        {
+        if is_chunk_full(coder, mf, out_pos, limit) {
             break;
         }
         if (*mf).read_pos >= (*mf).read_limit {

@@ -1,3 +1,4 @@
+use crate::common::common::copy_bytes;
 use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::types::*;
 
@@ -29,7 +30,13 @@ unsafe fn copy_or_code(
     }
     LZMA_OK
 }
+#[inline(always)]
 unsafe fn call_filter(coder: *mut lzma_simple_coder, buffer: &mut [u8]) -> size_t {
+    // No filter has anything to do when not even one instruction is there. That is so on
+    // most calls when the application takes one byte at a time.
+    if buffer.len() < (*coder).allocated as usize / 2 {
+        return 0;
+    }
     let filtered: size_t = ((*coder).filter)(
         (*coder).simple,
         (*coder).now_pos,
@@ -76,11 +83,7 @@ unsafe fn simple_code(
     if out_avail > buf_avail || buf_avail == 0 {
         let out_start: size_t = *out_pos;
         if buf_avail > 0 {
-            core::ptr::copy_nonoverlapping(
-                coder.buffer.add(coder.pos) as *const u8,
-                out.add(*out_pos) as *mut u8,
-                buf_avail,
-            );
+            copy_bytes(coder.buffer.add(coder.pos), out.add(*out_pos), buf_avail);
         }
         *out_pos += buf_avail;
         let ret: lzma_ret = copy_or_code(
@@ -105,11 +108,7 @@ unsafe fn simple_code(
             coder.size = 0;
         } else if unfiltered > 0 {
             *out_pos -= unfiltered;
-            core::ptr::copy_nonoverlapping(
-                out.add(*out_pos) as *const u8,
-                coder.buffer,
-                unfiltered,
-            );
+            copy_bytes(out.add(*out_pos), coder.buffer, unfiltered);
         }
     } else if coder.pos > 0 {
         core::ptr::copy(

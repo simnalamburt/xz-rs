@@ -1,3 +1,4 @@
+use crate::common::common::copy_bytes;
 use crate::common::filter_chain::CoderChain;
 use crate::lzma::lzma_decoder::lzma_lzma1_decoder;
 use crate::lzma::lzma2_decoder::lzma_lzma2_coder;
@@ -197,13 +198,11 @@ unsafe fn decode_buffer(
             in_size,
         );
         let copy_size: size_t = (*coder).dict.pos.wrapping_sub(dict_start);
-        if copy_size > 0 {
-            core::ptr::copy_nonoverlapping(
-                (*coder).dict.buf.add(dict_start) as *const u8,
-                out.add(*out_pos) as *mut u8,
-                copy_size,
-            );
-        }
+        copy_bytes(
+            (*coder).dict.buf.add(dict_start),
+            out.add(*out_pos),
+            copy_size,
+        );
         *out_pos = (*out_pos).wrapping_add(copy_size);
         if (*coder).dict.need_reset {
             lz_decoder_reset(coder);
