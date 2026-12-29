@@ -224,8 +224,10 @@ fn align_code() {
     unsafe { core::arch::asm!(".p2align 6", options(nomem, nostack, preserves_flags)) }
 }
 
-/// The shortest input that goes to [`fold_wide`].
-const WIDE_MIN: size_t = 512;
+/// The shortest input that goes to [`fold_wide`]. It is faster from about 520 bytes on,
+/// but not if the bytes were written just before, as by a decoder: a load of 32 bytes
+/// waits longer for the stores.
+const WIDE_MIN: size_t = 768;
 
 pub(crate) fn is_wide_supported() -> bool {
     std::arch::is_x86_feature_detected!("vpclmulqdq") && std::arch::is_x86_feature_detected!("avx2")
