@@ -54,32 +54,31 @@ unsafe fn get_literal_price(
     pos: u32,
     prev_byte: u32,
     match_mode: bool,
-    mut match_byte: u32,
-    mut symbol: u32,
+    match_byte: u32,
+    symbol: u32,
 ) -> u32 {
     let subcoder: *const probability =
         (::core::ptr::addr_of!((*coder).literal) as *const probability).offset(
             (3u32 * (((pos << 8) + prev_byte) & (*coder).literal_mask)
                 << (*coder).literal_context_bits) as isize,
         );
-    let mut price: u32 = 0;
     if !match_mode {
-        price = rc_bittree_price(subcoder, 8, symbol);
-    } else {
-        let mut offset: u32 = 0x100;
-        symbol += 1u32 << 8;
-        loop {
-            match_byte <<= 1;
-            let match_bit: u32 = match_byte & offset;
-            let subcoder_index: u32 = offset + match_bit + (symbol >> 8);
-            let bit: u32 = symbol >> 7 & 1;
-            price += rc_bit_price(*subcoder.offset(subcoder_index as isize), bit);
-            symbol <<= 1;
-            offset &= !(match_byte ^ symbol);
-            if symbol >= 1 << 16 {
-                break;
-            }
-        }
+        return rc_bittree_price(subcoder, 8, symbol);
+    }
+    // The bits don't depend on each other. In front of the bit `i` stand the
+    // `8 - i` bits that are above it in `symbol`, and the bit of `match_byte` picks
+    // the probabilities as long as all of these are the same in `match_byte`.
+    let different = match_byte ^ symbol;
+    let symbol = symbol + 0x100;
+    let mut price: u32 = 0;
+    for i in 0..8 {
+        let bit = symbol >> i & 1;
+        let offset = if different >> (i + 1) == 0 {
+            0x100 + ((match_byte >> i & 1) << 8)
+        } else {
+            0
+        };
+        price += rc_bit_price(*subcoder.add((offset + (symbol >> (i + 1))) as usize), bit);
     }
     price
 }
@@ -144,34 +143,111 @@ fn get_rep_price(
         ) + get_pure_rep_price(coder, rep_index, state, pos_state)
     }
 }
-#[inline]
-fn get_dist_len_price(
-    coder: *const lzma_lzma1_encoder,
-    dist: u32,
-    len: u32,
-    pos_state: u32,
-) -> u32 {
-    unsafe {
-        let dist_state: u32 = if len < (DIST_STATES + MATCH_LEN_MIN) as u32 {
-            debug_assert!(len >= MATCH_LEN_MIN);
-            len - MATCH_LEN_MIN
-        } else {
-            (DIST_STATES - 1) as u32
-        };
-        let mut price: u32 = 0;
+/// The price of the distance of a match depends on the length only through
+/// `dist_state`. Everything else is looked up once per match and not again for
+/// every length that the match is tried with.
+struct DistPrices {
+    /// Price with `dist_state` 0, `stride` elements before that with 1 and so on.
+    prices: *const u32,
+    stride: usize,
+    /// What has to be added to all of them.
+    base: u32,
+}
+impl DistPrices {
+    #[inline(always)]
+    unsafe fn new(coder: *const lzma_lzma1_encoder, dist: u32, base: u32) -> Self {
         if dist < FULL_DISTANCES {
-            price = dist_price(coder, dist_state, dist);
+            DistPrices {
+                prices: (::core::ptr::addr_of!((*coder).dist_prices) as *const u32)
+                    .add(dist as usize),
+                stride: FULL_DISTANCES as usize,
+                base,
+            }
         } else {
-            let dist_slot: u32 = get_dist_slot_2(dist) as u32;
-            price = dist_slot_price(coder, dist_state, dist_slot)
-                + align_price(coder, dist & ALIGN_MASK);
+            DistPrices {
+                prices: (::core::ptr::addr_of!((*coder).dist_slot_prices) as *const u32)
+                    .add(get_dist_slot_2(dist) as usize),
+                stride: 1 << DIST_SLOT_BITS,
+                base: base + align_price(coder, dist & ALIGN_MASK),
+            }
         }
-        price += get_len_price(
-            ::core::ptr::addr_of!((*coder).match_len_encoder),
-            len,
-            pos_state,
-        );
-        price
+    }
+    #[inline(always)]
+    unsafe fn price(&self, dist_state: u32) -> u32 {
+        debug_assert!(dist_state < DIST_STATES as u32);
+        self.base + *self.prices.add(dist_state as usize * self.stride)
+    }
+}
+/// Tries a match of the distance `dist` with all lengths from `len` to `len_max`,
+/// and returns the price of the longest one. `opt` is the position after the match
+/// of the length 0, and `base` is the price of everything before the distance.
+#[inline(always)]
+unsafe fn try_match_lengths(
+    coder: *const lzma_lzma1_encoder,
+    opt: *mut lzma_optimal,
+    cur: u32,
+    dist: u32,
+    mut len: u32,
+    len_max: u32,
+    pos_state: u32,
+    base: u32,
+) -> u32 {
+    debug_assert!(len >= MATCH_LEN_MIN && len <= len_max);
+    let len_encoder = ::core::ptr::addr_of!((*coder).match_len_encoder);
+    let dist_prices = DistPrices::new(coder, dist, base);
+    let update = |len: u32, price: u32| {
+        let opt = opt.add(len as usize);
+        if price < (*opt).price {
+            (*opt).price = price;
+            (*opt).pos_prev = cur;
+            (*opt).back_prev = dist + REPS;
+            (*opt).prev_1_is_literal = false;
+        }
+    };
+    let last_state = DIST_STATES as u32 - 1;
+    while len < last_state + MATCH_LEN_MIN {
+        let price =
+            dist_prices.price(len - MATCH_LEN_MIN) + get_len_price(len_encoder, len, pos_state);
+        update(len, price);
+        if len == len_max {
+            return price;
+        }
+        len += 1;
+    }
+    let dist_price = dist_prices.price(last_state);
+    loop {
+        let price = dist_price + get_len_price(len_encoder, len, pos_state);
+        update(len, price);
+        if len == len_max {
+            return price;
+        }
+        len += 1;
+    }
+}
+/// Like [`try_match_lengths`] for the repeated distance `rep_index`, with all lengths
+/// up to `len_max`.
+#[inline(always)]
+unsafe fn try_rep_lengths(
+    coder: *const lzma_lzma1_encoder,
+    opt: *mut lzma_optimal,
+    cur: u32,
+    rep_index: u32,
+    len_max: u32,
+    pos_state: u32,
+    base: u32,
+) {
+    let len_encoder = ::core::ptr::addr_of!((*coder).rep_len_encoder);
+    let mut len = MATCH_LEN_MIN;
+    while len <= len_max {
+        let price = base + get_len_price(len_encoder, len, pos_state);
+        let opt = opt.add(len as usize);
+        if price < (*opt).price {
+            (*opt).price = price;
+            (*opt).pos_prev = cur;
+            (*opt).back_prev = rep_index;
+            (*opt).prev_1_is_literal = false;
+        }
+        len += 1;
     }
 }
 #[inline]
@@ -345,22 +421,6 @@ unsafe fn rep2_prob(coder: *const lzma_lzma1_encoder, state: lzma_lzma_state) ->
     *((::core::ptr::addr_of!((*coder).is_rep2) as *const probability).add(state as usize))
 }
 #[inline(always)]
-unsafe fn dist_slot_price(
-    coder: *const lzma_lzma1_encoder,
-    dist_state: u32,
-    dist_slot: u32,
-) -> u32 {
-    let row = (::core::ptr::addr_of!((*coder).dist_slot_prices) as *const [u32; 64])
-        .add(dist_state as usize) as *const u32;
-    *row.add(dist_slot as usize)
-}
-#[inline(always)]
-unsafe fn dist_price(coder: *const lzma_lzma1_encoder, dist_state: u32, dist: u32) -> u32 {
-    let row = (::core::ptr::addr_of!((*coder).dist_prices) as *const [u32; 128])
-        .add(dist_state as usize) as *const u32;
-    *row.add(dist as usize)
-}
-#[inline(always)]
 unsafe fn align_price(coder: *const lzma_lzma1_encoder, index: u32) -> u32 {
     *((::core::ptr::addr_of!((*coder).align_prices) as *const u32).add(index as usize))
 }
@@ -531,28 +591,11 @@ unsafe fn helper1(
     }
     let mut i_1: u32 = 0;
     while i_1 < REPS {
-        let mut rep_len: u32 = rep_lens[i_1 as usize];
+        let rep_len: u32 = rep_lens[i_1 as usize];
         if rep_len >= 2 {
             let price: u32 =
                 rep_match_price + get_pure_rep_price(coder, i_1, (*coder).state, pos_state) as u32;
-            loop {
-                let cur_and_len_price: u32 = price
-                    + get_len_price(
-                        ::core::ptr::addr_of_mut!((*coder).rep_len_encoder),
-                        rep_len,
-                        pos_state,
-                    ) as u32;
-                if cur_and_len_price < (*opts.add(rep_len as usize)).price {
-                    (*opts.add(rep_len as usize)).price = cur_and_len_price;
-                    (*opts.add(rep_len as usize)).pos_prev = 0;
-                    (*opts.add(rep_len as usize)).back_prev = i_1;
-                    (*opts.add(rep_len as usize)).prev_1_is_literal = false;
-                }
-                rep_len -= 1;
-                if rep_len < 2 {
-                    break;
-                }
-            }
+            try_rep_lengths(coder, opts, 0, i_1, rep_len, pos_state, price);
         }
         i_1 += 1;
     }
@@ -564,23 +607,20 @@ unsafe fn helper1(
         while len > (*matches.add(i_2 as usize)).len {
             i_2 += 1;
         }
-        loop {
-            let dist: u32 = (*matches.add(i_2 as usize)).dist;
-            let cur_and_len_price_0: u32 =
-                normal_match_price + get_dist_len_price(coder, dist, len, pos_state) as u32;
-            if cur_and_len_price_0 < (*opts.add(len as usize)).price {
-                (*opts.add(len as usize)).price = cur_and_len_price_0;
-                (*opts.add(len as usize)).pos_prev = 0;
-                (*opts.add(len as usize)).back_prev = dist + REPS;
-                (*opts.add(len as usize)).prev_1_is_literal = false;
-            }
-            if len == (*matches.add(i_2 as usize)).len {
-                i_2 += 1;
-                if i_2 == matches_count {
-                    break;
-                }
-            }
-            len += 1;
+        while i_2 < matches_count {
+            let found = *matches.add(i_2 as usize);
+            try_match_lengths(
+                coder,
+                opts,
+                0,
+                found.dist,
+                len,
+                found.len,
+                pos_state,
+                normal_match_price,
+            );
+            len = found.len + 1;
+            i_2 += 1;
         }
     }
     len_end
@@ -749,34 +789,14 @@ unsafe fn helper2(
             .offset(-(*reps.offset(rep_index as isize) as isize))
             .offset(-1);
         if !not_equal_16(buf, buf_back_0) {
-            let mut len_test_0: u32 = lzma_memcmplen(buf, buf_back_0, 2, buf_avail);
+            let len_test_0: u32 = lzma_memcmplen(buf, buf_back_0, 2, buf_avail);
             while len_end < cur + len_test_0 {
                 len_end += 1;
                 (*opts.add(len_end as usize)).price = RC_INFINITY_PRICE as u32;
             }
-            let len_test_temp: u32 = len_test_0;
             let price: u32 =
                 rep_match_price + get_pure_rep_price(coder, rep_index, state, pos_state) as u32;
-            loop {
-                let cur_and_len_price_0: u32 = price
-                    + get_len_price(
-                        ::core::ptr::addr_of_mut!((*coder).rep_len_encoder),
-                        len_test_0,
-                        pos_state,
-                    ) as u32;
-                let opt = opts.add((cur + len_test_0) as usize);
-                if cur_and_len_price_0 < (*opt).price {
-                    (*opt).price = cur_and_len_price_0;
-                    (*opt).pos_prev = cur;
-                    (*opt).back_prev = rep_index;
-                    (*opt).prev_1_is_literal = false;
-                }
-                len_test_0 -= 1;
-                if len_test_0 < 2 {
-                    break;
-                }
-            }
-            len_test_0 = len_test_temp;
+            try_rep_lengths(coder, opt_cur, cur, rep_index, len_test_0, pos_state, price);
             if rep_index == 0 {
                 start_len = len_test_0 + 1;
             }
@@ -831,51 +851,49 @@ unsafe fn helper2(
             i_2 += 1;
         }
         let mut len_test_1: u32 = start_len;
-        loop {
+        while i_2 < matches_count {
             let cur_back: u32 = (*matches.add(i_2 as usize)).dist;
-            let cur_and_len_price_2: u32 =
-                normal_match_price + get_dist_len_price(coder, cur_back, len_test_1, pos_state);
-            let opt = opts.add((cur + len_test_1) as usize);
-            if cur_and_len_price_2 < (*opt).price {
-                (*opt).price = cur_and_len_price_2;
-                (*opt).pos_prev = cur;
-                (*opt).back_prev = cur_back + REPS;
-                (*opt).prev_1_is_literal = false;
+            let len_max: u32 = (*matches.add(i_2 as usize)).len;
+            let cur_and_len_price_2: u32 = try_match_lengths(
+                coder,
+                opt_cur,
+                cur,
+                cur_back,
+                len_test_1,
+                len_max,
+                pos_state,
+                normal_match_price,
+            );
+            len_test_1 = len_max;
+            let buf_back_1: *const u8 = buf.offset(-(cur_back as isize)).offset(-1);
+            let mut len_test_2_0: u32 = len_test_1 + 1;
+            let limit_1: u32 = if buf_avail_full < len_test_2_0 + nice_len {
+                buf_avail_full
+            } else {
+                len_test_2_0 + nice_len
+            };
+            if len_test_2_0 < limit_1 {
+                len_test_2_0 = lzma_memcmplen(buf, buf_back_1, len_test_2_0, limit_1);
             }
-            if len_test_1 == (*matches.add(i_2 as usize)).len {
-                let buf_back_1: *const u8 = buf.offset(-(cur_back as isize)).offset(-1);
-                let mut len_test_2_0: u32 = len_test_1 + 1;
-                let limit_1: u32 = if buf_avail_full < len_test_2_0 + nice_len {
-                    buf_avail_full
-                } else {
-                    len_test_2_0 + nice_len
-                };
-                if len_test_2_0 < limit_1 {
-                    len_test_2_0 = lzma_memcmplen(buf, buf_back_1, len_test_2_0, limit_1);
-                }
-                len_test_2_0 -= len_test_1 + 1;
-                if len_test_2_0 >= 2 {
-                    consider_literal_after_match(
-                        coder,
-                        opts,
-                        ::core::ptr::addr_of_mut!(len_end),
-                        buf,
-                        buf_back_1,
-                        position,
-                        cur,
-                        len_test_1,
-                        len_test_2_0,
-                        cur_and_len_price_2,
-                        state,
-                        cur_back,
-                    );
-                }
-                i_2 += 1;
-                if i_2 == matches_count {
-                    break;
-                }
+            len_test_2_0 -= len_test_1 + 1;
+            if len_test_2_0 >= 2 {
+                consider_literal_after_match(
+                    coder,
+                    opts,
+                    ::core::ptr::addr_of_mut!(len_end),
+                    buf,
+                    buf_back_1,
+                    position,
+                    cur,
+                    len_test_1,
+                    len_test_2_0,
+                    cur_and_len_price_2,
+                    state,
+                    cur_back,
+                );
             }
             len_test_1 += 1;
+            i_2 += 1;
         }
     }
     len_end
