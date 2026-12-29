@@ -2273,75 +2273,13 @@ macro_rules! rc_logged_matched_literal {
     }};
 }
 
-/// A bit tree with a branch on each bit, that keeps the old probabilities.
-#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-#[inline(always)]
-unsafe fn rc_branch_tree<const BITS: usize>(
-    rc: &mut lzma_range_decoder,
-    rc_in_ptr: &mut *const u8,
-    probs: *mut probability,
-    log: *mut [u16; 2],
-) -> u32 {
-    let mut local_rc = *rc;
-    let mut local_ptr = *rc_in_ptr;
-    let mut symbol = 1;
-    for bit in 0..BITS {
-        let prob = probs.add(symbol as usize);
-        log.add(bit).write([symbol as u16, *prob]);
-        symbol = if rc_is_bit_0!(local_rc, local_ptr, prob) {
-            symbol << 1
-        } else {
-            (symbol << 1) + 1
-        };
-    }
-    *rc = local_rc;
-    *rc_in_ptr = local_ptr;
-    symbol
-}
-
-/// A literal after a match with a branch on each bit, that keeps the old probabilities.
-#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-#[inline(always)]
-unsafe fn rc_branch_matched(
-    rc: &mut lzma_range_decoder,
-    rc_in_ptr: &mut *const u8,
-    probs: *mut probability,
-    match_byte: u8,
-    log: *mut [u16; 2],
-) -> u32 {
-    let mut local_rc = *rc;
-    let mut local_ptr = *rc_in_ptr;
-    let mut symbol = 1;
-    let mut offset = 0x100;
-    let mut match_bits = u32::from(match_byte);
-    for bit in 0..8 {
-        match_bits <<= 1;
-        let match_bit = match_bits & offset;
-        let index = offset + match_bit + symbol;
-        let prob = probs.add(index as usize);
-        log.add(bit).write([index as u16, *prob]);
-        if rc_is_bit_0!(local_rc, local_ptr, prob) {
-            symbol <<= 1;
-            offset &= !match_bit;
-        } else {
-            symbol = (symbol << 1) + 1;
-            offset &= match_bit;
-        }
-    }
-    *rc = local_rc;
-    *rc_in_ptr = local_ptr;
-    symbol
-}
-
 /// With more output than this for each byte of the input, there are several symbols in a
 /// byte. Then nearly all bits are as expected, and it is best to have a branch on them.
 const DENSE_OUTPUT: size_t = 1000;
 
-/// Until there is this much output, have a branch on each bit as C does. A processor learns
-/// all branches of a small file that is decoded again and again, and then they cost less than
-/// waiting for the range decoder. For a file that is new to it, it would be faster without
-/// the branches, but there is no way to know. In a larger file there is too much to learn.
-#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+/// Until there is this much output, use `decode_with_branches`. For a file that is new to the
+/// processor, `lzma_decode_careful` would be faster, but there is no way to know. In a larger
+/// file, there is too much to learn.
 const EARLY_OUTPUT: size_t = 2048;
 
 /// `lzma_decode_fast` for the last bytes of the input. It decodes a symbol in the same
@@ -2352,7 +2290,7 @@ const EARLY_OUTPUT: size_t = 2048;
 /// At least 20 bytes behind `rc_in_end` have to be readable.
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 #[inline(never)]
-unsafe fn lzma_decode_careful<const DENSE: bool>(
+unsafe fn lzma_decode_careful(
     coder: *mut lzma_lzma1_decoder,
     dictptr: &mut lzma_dict,
     rc_ref: &mut lzma_range_decoder,
@@ -2401,10 +2339,7 @@ unsafe fn lzma_decode_careful<const DENSE: bool>(
         }
         macro_rules! tree {
             ($bits:literal, $probs:ident, [$($log:literal)*], $last:literal) => {
-                if DENSE {
-                    let log = undo.part($probs, $bits);
-                    rc_branch_tree::<$bits>(&mut rc, &mut rc_in_ptr, $probs, log)
-                } else {
+                {
                     let symbol: u32;
                     rc_logged_tree!(rc, rc_in_ptr, $probs, undo, symbol, $bits, [$($log)*], $last);
                     symbol
@@ -2429,12 +2364,7 @@ unsafe fn lzma_decode_careful<const DENSE: bool>(
                 };
             } else {
                 let match_byte = *window.at_distance(rep0);
-                if DENSE {
-                    let log = undo.part(probs, 8);
-                    symbol = rc_branch_matched(&mut rc, &mut rc_in_ptr, probs, match_byte, log);
-                } else {
-                    rc_logged_matched_literal!(rc, rc_in_ptr, probs, match_byte, undo, symbol);
-                }
+                rc_logged_matched_literal!(rc, rc_in_ptr, probs, match_byte, undo, symbol);
                 stop_if_too_long!();
                 state = if state <= STATE_LIT_SHORTREP {
                     state.wrapping_sub(3)
@@ -2599,11 +2529,7 @@ unsafe fn decode_tail(
     };
     let dict_start = dict.pos;
     let mut ptr = start.cast_const();
-    let result = if coder.is_dense || dict.full < EARLY_OUTPUT {
-        lzma_decode_careful::<true>(coder, dict, rc, &mut ptr, end, enough)
-    } else {
-        lzma_decode_careful::<false>(coder, dict, rc, &mut ptr, end, enough)
-    };
+    let result = lzma_decode_careful(coder, dict, rc, &mut ptr, end, enough);
     let left = end.offset_from_unsigned(ptr);
     coder.is_dense = dict.pos - dict_start > DENSE_OUTPUT * used as size_t;
     if used == avail && matches!(result, FastLoopEnd::Limit) && dict.pos != dict.limit {
@@ -2675,7 +2601,17 @@ pub(crate) unsafe fn lzma_decode(
             return LZMA_OK;
         }
     }
-    if in_readable - *in_pos < CAREFUL_MIN as size_t && !has_tail(coder) && !coder.is_dense {
+    if in_readable - *in_pos <= IN_REQUIRED as size_t
+        && ((*dictptr).full < EARLY_OUTPUT || coder.is_dense)
+        && !has_tail(coder)
+    {
+        return if coder.is_dense {
+            decode_with_branches::<true>(coder, dictptr, input, in_pos, in_size)
+        } else {
+            decode_with_branches::<false>(coder, dictptr, input, in_pos, in_size)
+        };
+    }
+    if in_readable - *in_pos < CAREFUL_MIN as size_t && !has_tail(coder) {
         return decode_short(coder, dictptr, input, in_pos, in_size, in_readable);
     }
     decode_long(coder, dictptr, input, in_pos, in_size, in_readable)
@@ -3390,4 +3326,673 @@ mod tests {
         assert_eq!(storage[3], 0x5A);
         assert_eq!(dict.pos, 4);
     }
+}
+
+/// `lzma_decode` in the way of the resumable mode of C: there is a branch on each bit, and the
+/// state is in local variables until the input or the output ends. Then all of it is saved, so
+/// that the next call goes on with the very same bit.
+///
+/// A processor that has learned the branches doesn't have to wait for the range decoder. This
+/// is so for a small file that is decoded again and again, and for very repetitive data.
+///
+/// With `DENSE`, repeated matches are decoded without a jump to the next step. They are nearly
+/// all that such data has. For other data, this is slower.
+#[inline(never)]
+unsafe fn decode_with_branches<const DENSE: bool>(
+    coder: &mut lzma_lzma1_decoder,
+    dictptr: *mut lzma_dict,
+    input: *const u8,
+    in_pos: *mut size_t,
+    in_size: size_t,
+) -> lzma_ret {
+    let init_ret: lzma_ret =
+        rc_read_init(::core::ptr::addr_of_mut!(coder.rc), input, in_pos, in_size);
+    if init_ret != LZMA_STREAM_END {
+        return init_ret;
+    }
+    let coder: *mut lzma_lzma1_decoder = coder;
+    let buf: *mut u8 = (*dictptr).buf;
+    let dict_size: size_t = (*dictptr).size;
+    let dict_start: size_t = (*dictptr).pos;
+    let mut dict_pos: size_t = dict_start;
+    let mut dict_limit: size_t = (*dictptr).limit;
+    let full_limit = (*dictptr).limit;
+    let has_wrapped = (*dictptr).has_wrapped;
+    let full = (*dictptr).full;
+    let mut range: u32 = (*coder).rc.range;
+    let mut code: u32 = (*coder).rc.code;
+    let mut ptr: *const u8 = input.add(*in_pos);
+    let end: *const u8 = input.add(in_size);
+    let mut state: u32 = (*coder).state as u32;
+    let mut rep0: u32 = (*coder).rep0;
+    let mut rep1: u32 = (*coder).rep1;
+    let mut rep2: u32 = (*coder).rep2;
+    let mut rep3: u32 = (*coder).rep3;
+    let mut symbol: u32 = (*coder).symbol;
+    let mut limit: u32 = (*coder).limit;
+    let mut offset: u32 = (*coder).offset;
+    let mut len: u32 = (*coder).len;
+    let mut probs: *mut probability = get_probs(&mut *coder);
+    let pos_mask: u32 = (*coder).pos_mask;
+    let mut pos_state: u32 = dict_pos as u32 & pos_mask;
+    let mut might_finish_without_eopm = false;
+    if (*coder).uncompressed_size != LZMA_VLI_UNKNOWN
+        && (*coder).uncompressed_size <= dict_limit.wrapping_sub(dict_pos) as lzma_vli
+    {
+        dict_limit = dict_pos.wrapping_add((*coder).uncompressed_size as size_t);
+        might_finish_without_eopm = true;
+    }
+    let mut sequence = (*coder).sequence;
+    let out_sequence;
+    let mut ret: lzma_ret = 'decode: loop {
+        // Stop here, to go on with the step $sequence in the next call.
+        macro_rules! pause {
+            ($sequence:expr) => {{
+                out_sequence = $sequence;
+                break 'decode LZMA_OK;
+            }};
+        }
+        // The end of the data, or an error.
+        macro_rules! finish {
+            ($ret:expr) => {{
+                out_sequence = sequence;
+                break 'decode $ret;
+            }};
+        }
+        macro_rules! normalize {
+            ($sequence:expr) => {
+                if range < RC_TOP_VALUE as u32 {
+                    if unlikely(ptr == end) {
+                        pause!($sequence);
+                    }
+                    range <<= RC_SHIFT_BITS;
+                    code = code << RC_SHIFT_BITS | *ptr as u32;
+                    ptr = ptr.add(1);
+                }
+            };
+        }
+        // The empty `asm!` keeps LLVM from replacing the branch with conditional moves.
+        macro_rules! bit {
+            ($prob:expr, $sequence:expr, $if_0:block, $if_1:block) => {{
+                normalize!($sequence);
+                let prob: *mut probability = $prob;
+                let value = *prob as u32;
+                let bound = (range >> RC_BIT_MODEL_TOTAL_BITS).wrapping_mul(value);
+                if code < bound {
+                    range = bound;
+                    *prob = (value + ((RC_BIT_MODEL_TOTAL - value) >> RC_MOVE_BITS)) as probability;
+                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                    core::arch::asm!("", options(nomem, nostack, preserves_flags));
+                    $if_0
+                } else {
+                    range = range.wrapping_sub(bound);
+                    code = code.wrapping_sub(bound);
+                    *prob = (value - (value >> RC_MOVE_BITS)) as probability;
+                    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+                    core::arch::asm!("", options(nomem, nostack, preserves_flags));
+                    $if_1
+                }
+            }};
+        }
+        // One bit of a bit tree.
+        macro_rules! tree_step {
+            ($sequence:expr) => {
+                bit!(probs.add(symbol as usize), $sequence, { symbol <<= 1 }, {
+                    symbol = (symbol << 1) + 1
+                })
+            };
+        }
+        // The rest of a bit tree, whichever bit is next.
+        macro_rules! bittree {
+            ($limit:expr, $sequence:expr) => {
+                loop {
+                    tree_step!($sequence);
+                    if symbol >= $limit {
+                        break;
+                    }
+                }
+            };
+        }
+        // All of a bit tree. Each bit has a branch of its own, which is easier to predict.
+        macro_rules! whole_bittree {
+            ($sequence:expr, [$($bit:tt)*]) => {
+                $(
+                    let _ = $bit;
+                    tree_step!($sequence);
+                )*
+            };
+        }
+        macro_rules! byte_at {
+            ($distance:expr) => {{
+                let distance = $distance as size_t;
+                *buf.add(
+                    dict_pos
+                        .wrapping_sub(distance)
+                        .wrapping_sub(1)
+                        .wrapping_add(if distance < dict_pos {
+                            0
+                        } else {
+                            dict_size.wrapping_sub(LZ_DICT_REPEAT_MAX as size_t)
+                        }),
+                )
+            }};
+        }
+        macro_rules! is_distance_valid {
+            ($distance:expr) => {{
+                let full = if has_wrapped {
+                    full
+                } else {
+                    dict_pos.wrapping_sub(LZ_DICT_INIT_POS as size_t)
+                };
+                full > $distance as size_t
+            }};
+        }
+        macro_rules! put {
+            ($byte:expr, $sequence:expr) => {{
+                if unlikely(dict_pos == dict_limit) {
+                    pause!($sequence);
+                }
+                *buf.add(dict_pos) = $byte;
+                dict_pos += 1;
+            }};
+        }
+        macro_rules! copy {
+            () => {{
+                (*dictptr).pos = dict_pos;
+                (*dictptr).limit = dict_limit;
+                let mut left = len;
+                let is_full = dict_repeat(dictptr, rep0, &mut left);
+                len = left;
+                (*dictptr).limit = full_limit;
+                dict_pos = (*dictptr).pos;
+                if is_full {
+                    pause!(SEQ_COPY);
+                }
+            }};
+        }
+        macro_rules! length {
+            ($decoder:expr, $choice:expr, $choice2:expr, $tree:expr) => {{
+                let d: *mut lzma_length_decoder = $decoder;
+                symbol = 1;
+                bit!(
+                    ::core::ptr::addr_of_mut!((*d).choice),
+                    $choice,
+                    {
+                        probs = length_low_row(d, pos_state);
+                        limit = LEN_LOW_SYMBOLS;
+                        len = MATCH_LEN_MIN;
+                        whole_bittree!($tree, [0 1 2]);
+                    },
+                    {
+                        bit!(
+                            ::core::ptr::addr_of_mut!((*d).choice2),
+                            $choice2,
+                            {
+                                probs = length_mid_row(d, pos_state);
+                                limit = LEN_MID_SYMBOLS;
+                                len = MATCH_LEN_MIN + LEN_LOW_SYMBOLS;
+                                whole_bittree!($tree, [0 1 2]);
+                            },
+                            {
+                                probs = length_high_probs(d);
+                                limit = LEN_HIGH_SYMBOLS;
+                                len = MATCH_LEN_MIN + LEN_LOW_SYMBOLS + LEN_MID_SYMBOLS;
+                                bittree!(LEN_HIGH_SYMBOLS, $tree);
+                            }
+                        );
+                    }
+                );
+                len = len.wrapping_add(symbol.wrapping_sub(limit));
+            }};
+        }
+        match sequence {
+            SEQ_NORMALIZE | SEQ_IS_MATCH => loop {
+                if unlikely(might_finish_without_eopm && dict_pos == dict_limit) {
+                    normalize!(SEQ_NORMALIZE);
+                    if code == 0 {
+                        finish!(LZMA_STREAM_END);
+                    }
+                    if !(*coder).allow_eopm {
+                        finish!(LZMA_DATA_ERROR);
+                    }
+                    (*coder).eopm_is_valid = true;
+                }
+                pos_state = dict_pos as u32 & pos_mask;
+                bit!(
+                    decoder_is_match_row(coder, state).add(pos_state as usize),
+                    SEQ_IS_MATCH,
+                    {
+                        let literal =
+                            ::core::ptr::addr_of_mut!((*coder).literal) as *mut probability;
+                        let subcoder = ((dict_pos << 8)
+                            .wrapping_add(*buf.add(dict_pos - 1) as size_t)
+                            & (*coder).literal_mask as size_t)
+                            << (*coder).literal_context_bits;
+                        probs = literal.add((3 * subcoder) as usize);
+                        symbol = 1;
+                        if state < LIT_STATES {
+                            state = if state <= STATE_SHORTREP_LIT_LIT {
+                                STATE_LIT_LIT
+                            } else {
+                                state.wrapping_sub(3)
+                            };
+                            whole_bittree!(SEQ_LITERAL, [0 1 2 3 4 5 6 7]);
+                            if !DENSE {
+                                sequence = SEQ_LITERAL_WRITE;
+                                break;
+                            }
+                            put!(symbol as u8, SEQ_LITERAL_WRITE);
+                            continue;
+                        } else {
+                            state = if state <= STATE_LIT_SHORTREP {
+                                state.wrapping_sub(3)
+                            } else {
+                                state.wrapping_sub(6)
+                            };
+                            len = (byte_at!(rep0) as u32) << 1;
+                            offset = 0x100;
+                            sequence = SEQ_LITERAL_MATCHED;
+                            break;
+                        }
+                    },
+                    {}
+                );
+                if !DENSE {
+                    sequence = SEQ_IS_REP;
+                    break;
+                }
+                bit!(
+                    decoder_is_rep_prob(coder, state),
+                    SEQ_IS_REP,
+                    {
+                        state = if state < LIT_STATES {
+                            STATE_LIT_MATCH
+                        } else {
+                            STATE_NONLIT_MATCH
+                        };
+                        rep3 = rep2;
+                        rep2 = rep1;
+                        rep1 = rep0;
+                        sequence = SEQ_MATCH_LEN_CHOICE;
+                        break;
+                    },
+                    {
+                        if !is_distance_valid!(0) {
+                            finish!(LZMA_DATA_ERROR);
+                        }
+                        bit!(
+                            decoder_is_rep0_prob(coder, state),
+                            SEQ_IS_REP0,
+                            {
+                                bit!(
+                                    decoder_is_rep0_long_row(coder, state).add(pos_state as usize),
+                                    SEQ_IS_REP0_LONG,
+                                    {
+                                        state = if state < LIT_STATES {
+                                            STATE_LIT_SHORTREP
+                                        } else {
+                                            STATE_NONLIT_REP
+                                        };
+                                        put!(byte_at!(rep0), SEQ_SHORTREP);
+                                        continue;
+                                    },
+                                    {}
+                                )
+                            },
+                            {
+                                bit!(
+                                    decoder_is_rep1_prob(coder, state),
+                                    SEQ_IS_REP1,
+                                    { (rep0, rep1) = (rep1, rep0) },
+                                    {
+                                        bit!(
+                                            decoder_is_rep2_prob(coder, state),
+                                            SEQ_IS_REP2,
+                                            { (rep0, rep1, rep2) = (rep2, rep0, rep1) },
+                                            { (rep0, rep1, rep2, rep3) = (rep3, rep0, rep1, rep2) }
+                                        )
+                                    }
+                                )
+                            }
+                        );
+                        state = state_after_long_rep(state) as u32;
+                        length!(
+                            ::core::ptr::addr_of_mut!((*coder).rep_len_decoder),
+                            SEQ_REP_LEN_CHOICE,
+                            SEQ_REP_LEN_CHOICE2,
+                            SEQ_REP_LEN_BITTREE
+                        );
+                        copy!();
+                    }
+                );
+            },
+            SEQ_LITERAL => {
+                bittree!(1 << 8, SEQ_LITERAL);
+                sequence = SEQ_LITERAL_WRITE;
+            }
+            SEQ_LITERAL_MATCHED => {
+                loop {
+                    let match_bit = len & offset;
+                    bit!(
+                        probs.add((offset + match_bit + symbol) as usize),
+                        SEQ_LITERAL_MATCHED,
+                        {
+                            symbol <<= 1;
+                            offset &= !match_bit;
+                        },
+                        {
+                            symbol = (symbol << 1) + 1;
+                            offset &= match_bit;
+                        }
+                    );
+                    len <<= 1;
+                    if symbol >= 1 << 8 {
+                        break;
+                    }
+                }
+                sequence = SEQ_LITERAL_WRITE;
+            }
+            SEQ_LITERAL_WRITE => {
+                put!(symbol as u8, SEQ_LITERAL_WRITE);
+                sequence = SEQ_IS_MATCH;
+            }
+            SEQ_IS_REP => {
+                bit!(
+                    decoder_is_rep_prob(coder, state),
+                    SEQ_IS_REP,
+                    {
+                        state = if state < LIT_STATES {
+                            STATE_LIT_MATCH
+                        } else {
+                            STATE_NONLIT_MATCH
+                        };
+                        rep3 = rep2;
+                        rep2 = rep1;
+                        rep1 = rep0;
+                        sequence = SEQ_MATCH_LEN_CHOICE;
+                    },
+                    {
+                        if !is_distance_valid!(0) {
+                            finish!(LZMA_DATA_ERROR);
+                        }
+                        sequence = SEQ_IS_REP0;
+                    }
+                );
+            }
+            SEQ_MATCH_LEN_CHOICE => {
+                let d = ::core::ptr::addr_of_mut!((*coder).match_len_decoder);
+                bit!(
+                    ::core::ptr::addr_of_mut!((*d).choice),
+                    SEQ_MATCH_LEN_CHOICE,
+                    {
+                        probs = length_low_row(d, pos_state);
+                        limit = LEN_LOW_SYMBOLS;
+                        len = MATCH_LEN_MIN;
+                        symbol = 1;
+                        sequence = SEQ_MATCH_LEN_BITTREE;
+                    },
+                    { sequence = SEQ_MATCH_LEN_CHOICE2 }
+                );
+            }
+            SEQ_MATCH_LEN_CHOICE2 => {
+                let d = ::core::ptr::addr_of_mut!((*coder).match_len_decoder);
+                bit!(
+                    ::core::ptr::addr_of_mut!((*d).choice2),
+                    SEQ_MATCH_LEN_CHOICE2,
+                    {
+                        probs = length_mid_row(d, pos_state);
+                        limit = LEN_MID_SYMBOLS;
+                        len = MATCH_LEN_MIN + LEN_LOW_SYMBOLS;
+                    },
+                    {
+                        probs = length_high_probs(d);
+                        limit = LEN_HIGH_SYMBOLS;
+                        len = MATCH_LEN_MIN + LEN_LOW_SYMBOLS + LEN_MID_SYMBOLS;
+                    }
+                );
+                symbol = 1;
+                sequence = SEQ_MATCH_LEN_BITTREE;
+            }
+            SEQ_REP_LEN_CHOICE => {
+                let d = ::core::ptr::addr_of_mut!((*coder).rep_len_decoder);
+                bit!(
+                    ::core::ptr::addr_of_mut!((*d).choice),
+                    SEQ_REP_LEN_CHOICE,
+                    {
+                        probs = length_low_row(d, pos_state);
+                        limit = LEN_LOW_SYMBOLS;
+                        len = MATCH_LEN_MIN;
+                        symbol = 1;
+                        sequence = SEQ_REP_LEN_BITTREE;
+                    },
+                    { sequence = SEQ_REP_LEN_CHOICE2 }
+                );
+            }
+            SEQ_REP_LEN_CHOICE2 => {
+                let d = ::core::ptr::addr_of_mut!((*coder).rep_len_decoder);
+                bit!(
+                    ::core::ptr::addr_of_mut!((*d).choice2),
+                    SEQ_REP_LEN_CHOICE2,
+                    {
+                        probs = length_mid_row(d, pos_state);
+                        limit = LEN_MID_SYMBOLS;
+                        len = MATCH_LEN_MIN + LEN_LOW_SYMBOLS;
+                    },
+                    {
+                        probs = length_high_probs(d);
+                        limit = LEN_HIGH_SYMBOLS;
+                        len = MATCH_LEN_MIN + LEN_LOW_SYMBOLS + LEN_MID_SYMBOLS;
+                    }
+                );
+                symbol = 1;
+                sequence = SEQ_REP_LEN_BITTREE;
+            }
+            SEQ_REP_LEN_BITTREE => {
+                bittree!(limit, SEQ_REP_LEN_BITTREE);
+                len = len.wrapping_add(symbol.wrapping_sub(limit));
+                sequence = SEQ_COPY;
+            }
+            SEQ_MATCH_LEN_BITTREE => {
+                bittree!(limit, SEQ_MATCH_LEN_BITTREE);
+                len = len.wrapping_add(symbol.wrapping_sub(limit));
+                let dist_state = (len - MATCH_LEN_MIN).min(DIST_STATES - 1);
+                probs = decoder_dist_slot_row(coder, dist_state);
+                symbol = 1;
+                sequence = SEQ_DIST_SLOT;
+            }
+            SEQ_DIST_SLOT => {
+                while symbol < DIST_SLOTS {
+                    tree_step!(SEQ_DIST_SLOT);
+                }
+                let slot = symbol - DIST_SLOTS;
+                if slot < DIST_MODEL_START {
+                    rep0 = slot;
+                    if !is_distance_valid!(rep0) {
+                        finish!(LZMA_DATA_ERROR);
+                    }
+                    sequence = SEQ_COPY;
+                    continue;
+                }
+                limit = (slot >> 1) - 1;
+                rep0 = 2 + (slot & 1);
+                if slot < DIST_MODEL_END {
+                    rep0 <<= limit;
+                    probs = (::core::ptr::addr_of_mut!((*coder).pos_special) as *mut probability)
+                        .offset(rep0 as isize - slot as isize - 1);
+                    symbol = 1;
+                    offset = 0;
+                    sequence = SEQ_DIST_MODEL;
+                } else {
+                    limit -= ALIGN_BITS;
+                    sequence = SEQ_DIRECT;
+                }
+            }
+            SEQ_DIST_MODEL => {
+                loop {
+                    bit!(
+                        probs.add(symbol as usize),
+                        SEQ_DIST_MODEL,
+                        { symbol <<= 1 },
+                        {
+                            symbol = (symbol << 1) + 1;
+                            rep0 = rep0.wrapping_add(1 << offset);
+                        }
+                    );
+                    offset += 1;
+                    if offset >= limit {
+                        break;
+                    }
+                }
+                if !is_distance_valid!(rep0) {
+                    finish!(LZMA_DATA_ERROR);
+                }
+                sequence = SEQ_COPY;
+            }
+            SEQ_DIRECT => {
+                loop {
+                    normalize!(SEQ_DIRECT);
+                    range >>= 1;
+                    code = code.wrapping_sub(range);
+                    let bound = 0u32.wrapping_sub(code >> 31);
+                    code = code.wrapping_add(range & bound);
+                    rep0 = (rep0 << 1).wrapping_add(bound.wrapping_add(1));
+                    limit -= 1;
+                    if limit == 0 {
+                        break;
+                    }
+                }
+                rep0 <<= ALIGN_BITS;
+                symbol = 0;
+                offset = 1;
+                sequence = SEQ_ALIGN;
+            }
+            SEQ_ALIGN => {
+                loop {
+                    bit!(
+                        decoder_pos_align_prob(coder, offset + symbol),
+                        SEQ_ALIGN,
+                        {},
+                        { symbol += offset }
+                    );
+                    offset <<= 1;
+                    if offset >= ALIGN_SIZE {
+                        break;
+                    }
+                }
+                rep0 = rep0.wrapping_add(symbol);
+                if rep0 == UINT32_MAX {
+                    if !(*coder).eopm_is_valid {
+                        finish!(LZMA_DATA_ERROR);
+                    }
+                    sequence = SEQ_EOPM;
+                    continue;
+                }
+                if !is_distance_valid!(rep0) {
+                    finish!(LZMA_DATA_ERROR);
+                }
+                sequence = SEQ_COPY;
+            }
+            SEQ_EOPM => {
+                normalize!(SEQ_EOPM);
+                finish!(if code == 0 {
+                    LZMA_STREAM_END
+                } else {
+                    LZMA_DATA_ERROR
+                });
+            }
+            SEQ_IS_REP0 => {
+                bit!(
+                    decoder_is_rep0_prob(coder, state),
+                    SEQ_IS_REP0,
+                    { sequence = SEQ_IS_REP0_LONG },
+                    { sequence = SEQ_IS_REP1 }
+                );
+            }
+            SEQ_IS_REP0_LONG => {
+                bit!(
+                    decoder_is_rep0_long_row(coder, state).add(pos_state as usize),
+                    SEQ_IS_REP0_LONG,
+                    {
+                        state = if state < LIT_STATES {
+                            STATE_LIT_SHORTREP
+                        } else {
+                            STATE_NONLIT_REP
+                        };
+                        sequence = SEQ_SHORTREP;
+                    },
+                    {
+                        state = state_after_long_rep(state) as u32;
+                        sequence = SEQ_REP_LEN_CHOICE;
+                    }
+                );
+            }
+            SEQ_SHORTREP => {
+                put!(byte_at!(rep0), SEQ_SHORTREP);
+                sequence = SEQ_IS_MATCH;
+            }
+            SEQ_IS_REP1 => {
+                bit!(
+                    decoder_is_rep1_prob(coder, state),
+                    SEQ_IS_REP1,
+                    {
+                        (rep0, rep1) = (rep1, rep0);
+                        state = state_after_long_rep(state) as u32;
+                        sequence = SEQ_REP_LEN_CHOICE;
+                    },
+                    { sequence = SEQ_IS_REP2 }
+                );
+            }
+            SEQ_IS_REP2 => {
+                bit!(
+                    decoder_is_rep2_prob(coder, state),
+                    SEQ_IS_REP2,
+                    { (rep0, rep1, rep2) = (rep2, rep0, rep1) },
+                    { (rep0, rep1, rep2, rep3) = (rep3, rep0, rep1, rep2) }
+                );
+                state = state_after_long_rep(state) as u32;
+                sequence = SEQ_REP_LEN_CHOICE;
+            }
+            SEQ_COPY => {
+                copy!();
+                sequence = SEQ_IS_MATCH;
+            }
+            _ => finish!(LZMA_PROG_ERROR),
+        }
+    };
+    (*dictptr).pos = dict_pos;
+    (*dictptr).full = dict_full(dictptr);
+    let used = ptr.offset_from_unsigned(input.add(*in_pos));
+    (*coder).is_dense = dict_pos - dict_start > DENSE_OUTPUT * used as size_t;
+    (*coder).rc.range = range;
+    (*coder).rc.code = code;
+    *in_pos = ptr.offset_from_unsigned(input);
+    (*coder).sequence = out_sequence;
+    (*coder).state = state as lzma_lzma_state;
+    (*coder).rep0 = rep0;
+    (*coder).rep1 = rep1;
+    (*coder).rep2 = rep2;
+    (*coder).rep3 = rep3;
+    (*coder).symbol = symbol;
+    (*coder).limit = limit;
+    (*coder).offset = offset;
+    (*coder).len = len;
+    set_probs(&mut *coder, probs);
+    if (*coder).uncompressed_size != LZMA_VLI_UNKNOWN {
+        (*coder).uncompressed_size -= (dict_pos - dict_start) as lzma_vli;
+        if (*coder).uncompressed_size == 0
+            && ret == LZMA_OK
+            && (out_sequence == SEQ_LITERAL_WRITE
+                || out_sequence == SEQ_SHORTREP
+                || out_sequence == SEQ_COPY)
+        {
+            ret = LZMA_DATA_ERROR;
+        }
+    }
+    if ret == LZMA_STREAM_END {
+        (*coder).rc.range = UINT32_MAX;
+        (*coder).rc.code = 0;
+        (*coder).rc.init_bytes_left = 5;
+        (*coder).sequence = SEQ_IS_MATCH;
+    }
+    ret
 }
