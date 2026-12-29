@@ -11,6 +11,8 @@ pub struct lzma_index_coder {
     /// number is known.
     pub memused: u64,
     pub index: *mut lzma_index,
+    /// Where the finished `index` goes. Null if it stays here for
+    /// [`lzma_index_decoder_take`].
     pub index_ptr: *mut *mut lzma_index,
     /// With a higher Number of Records the Index is corrupt: it would not fit in
     /// the input. Tested before memory is allocated for them.
@@ -200,8 +202,10 @@ unsafe fn index_decode(
                         }
                     }
 
-                    *coder.index_ptr = coder.index;
-                    coder.index = core::ptr::null_mut();
+                    if !coder.index_ptr.is_null() {
+                        *coder.index_ptr = coder.index;
+                        coder.index = core::ptr::null_mut();
+                    }
                     return LZMA_STREAM_END;
                 }
 
@@ -236,12 +240,14 @@ unsafe fn index_decoder_end(coder: &mut lzma_index_coder, allocator: Allocator<'
 unsafe fn index_decoder_reset(
     coder: *mut lzma_index_coder,
     allocator: Allocator<'_>,
-    i: NonNull<*mut lzma_index>,
+    i: Option<NonNull<*mut lzma_index>>,
     memlimit: u64,
     input_size_max: u64,
 ) -> lzma_ret {
-    (*coder).index_ptr = i.as_ptr();
-    i.write(core::ptr::null_mut());
+    (*coder).index_ptr = i.map_or(core::ptr::null_mut(), NonNull::as_ptr);
+    if let Some(i) = i {
+        i.write(core::ptr::null_mut());
+    }
     (*coder).index = lzma_index_init(allocator);
     if (*coder).index.is_null() {
         return LZMA_MEM_ERROR;
@@ -257,11 +263,12 @@ unsafe fn index_decoder_reset(
     LZMA_OK
 }
 /// `input_size_max` is the Backward Size when it is known, and otherwise
-/// `LZMA_BACKWARD_SIZE_MAX`.
+/// `LZMA_BACKWARD_SIZE_MAX`. Without `i` the caller gets the Index from
+/// [`lzma_index_decoder_take`].
 pub(crate) unsafe fn lzma_index_decoder_init(
     next: *mut lzma_next_coder,
     allocator: Allocator<'_>,
-    i: NonNull<*mut lzma_index>,
+    i: Option<NonNull<*mut lzma_index>>,
     memlimit: u64,
     input_size_max: u64,
 ) -> lzma_ret {
@@ -278,6 +285,15 @@ pub(crate) unsafe fn lzma_index_decoder_init(
         lzma_index_end(index, allocator);
     }
     index_decoder_reset(coder, allocator, i, memlimit, input_size_max)
+}
+/// The Index of a decoder that was initialized without a place for it and has
+/// returned `LZMA_STREAM_END`. It belongs to the caller then.
+pub(crate) unsafe fn lzma_index_decoder_take(next: &lzma_next_coder) -> *mut lzma_index {
+    let coder = next.coder_as::<lzma_index_coder>();
+    core::ptr::replace(
+        ::core::ptr::addr_of_mut!((*coder).index),
+        core::ptr::null_mut(),
+    )
 }
 impl NextCoder for lzma_index_coder {
     unsafe fn code(
@@ -321,7 +337,7 @@ pub unsafe fn lzma_index_decoder(
     let ret__0: lzma_ret = lzma_index_decoder_init(
         ::core::ptr::addr_of_mut!((*(*strm).internal).next),
         crate::common::common::lzma_stream_allocator(strm),
-        i,
+        Some(i),
         memlimit,
         LZMA_BACKWARD_SIZE_MAX,
     );
@@ -360,7 +376,7 @@ pub unsafe fn lzma_index_buffer_decode(
     let ret_: lzma_ret = index_decoder_reset(
         ::core::ptr::addr_of_mut!(coder),
         allocator,
-        NonNull::from(i),
+        Some(NonNull::from(i)),
         *memlimit,
         ((input.len() - *in_pos) as u64).min(LZMA_BACKWARD_SIZE_MAX),
     );
