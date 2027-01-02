@@ -519,19 +519,11 @@ pub unsafe fn lzma_index_append(
     }
     let s: *mut index_stream = i.streams.rightmost as *mut index_stream;
     let mut g: *mut index_group = (*s).groups.rightmost as *mut index_group;
-    let compressed_base: lzma_vli = if g.is_null() {
-        0
+    let (compressed_base, uncompressed_base) = if g.is_null() {
+        (0, 0)
     } else {
-        vli_ceil4(
-            (*(::core::ptr::addr_of_mut!((*g).records) as *mut index_record).add((*g).last))
-                .unpadded_sum,
-        ) as lzma_vli
-    };
-    let uncompressed_base: lzma_vli = if g.is_null() {
-        0
-    } else {
-        (*(::core::ptr::addr_of_mut!((*g).records) as *mut index_record).add((*g).last))
-            .uncompressed_sum
+        let last = *(::core::ptr::addr_of!((*g).records) as *const index_record).add((*g).last);
+        (vli_ceil4(last.unpadded_sum), last.uncompressed_sum)
     };
     let index_list_size_add: u32 =
         lzma_vli_size(unpadded_size) as u32 + lzma_vli_size(uncompressed_size) as u32;
@@ -1025,18 +1017,18 @@ pub unsafe fn lzma_index_iter_locate(
     target -= (*stream).node.uncompressed_base;
     let group: *const index_group =
         index_tree_locate(::core::ptr::addr_of!((*stream).groups), target) as *const index_group;
+    // Find the first Record that ends after the target. There is always one, so
+    // the last Record is the answer when no earlier one is. The outcome of a
+    // comparison is as good as random, so it selects the next position without
+    // a branch.
+    let records = ::core::ptr::addr_of!((*group).records) as *const index_record;
     let mut left: size_t = 0;
-    let mut right: size_t = (*group).last;
-    while left < right {
-        let pos: size_t = left + (right - left) / 2;
-        if (*(::core::ptr::addr_of!((*group).records) as *const index_record).add(pos))
-            .uncompressed_sum
-            <= target
-        {
-            left = pos + 1;
-        } else {
-            right = pos;
-        }
+    let mut count: size_t = (*group).last;
+    while count > 0 {
+        let half: size_t = count - count / 2;
+        let skip = (*records.add(left + half - 1)).uncompressed_sum <= target;
+        left = core::hint::select_unpredictable(skip, left + half, left);
+        count /= 2;
     }
     iter.internal[ITER_STREAM as usize].p = stream as *const c_void;
     iter.internal[ITER_GROUP as usize].p = group as *const c_void;

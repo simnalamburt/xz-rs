@@ -1,41 +1,64 @@
+use super::word_filter::{convert_words_le, word_filter};
 use crate::common::filter_chain::CoderChain;
 use crate::types::*;
-fn arm64_code_impl(now_pos: u32, is_encoder: bool, buffer: &mut [u8]) -> size_t {
-    let size = buffer.len() & !3;
-    let mut i: size_t = 0;
-    while i < size {
-        let mut pc: u32 = now_pos.wrapping_add(i as u32);
-        let word: &mut [u8; 4] = unsafe { &mut *buffer.as_mut_ptr().add(i).cast::<[u8; 4]>() };
-        let mut instr: u32 = read32le(word);
-        if instr >> 26 == 0x25 {
-            let src: u32 = instr;
-            instr = 0x94000000;
-            pc >>= 2;
-            if !is_encoder {
-                pc = 0u32.wrapping_sub(pc);
-            }
-            instr |= src.wrapping_add(pc) & 0x3ffffff;
-            write32le(word, instr);
-        } else if instr & 0x9f000000 == 0x90000000 {
-            let src: u32 = instr >> 29 & 3 | instr >> 3 & 0x1ffffc;
-            if src.wrapping_add(0x20000) & 0x1c0000 == 0 {
-                instr &= 0x9000001f;
-                pc >>= 12;
-                if !is_encoder {
-                    pc = 0u32.wrapping_sub(pc);
-                }
-                let dest: u32 = src.wrapping_add(pc);
-                instr |= (dest & 3) << 29;
-                instr |= (dest & 0x3fffc) << 3;
-                instr |= 0u32.wrapping_sub(dest & 0x20000) & 0xe00000;
-                write32le(word, instr);
-            }
-        }
-        i += 4;
-    }
-    i
+/// Whether `instr` is an ADRP that is converted: only addresses in the range +/-512 MiB
+/// are. arm64.c in xz explains why.
+#[inline(always)]
+fn is_adrp(instr: u32) -> bool {
+    // In the range, the four highest bits of the address are the same. Adding one to them
+    // leaves the upper three at zero then.
+    (instr & 0x9f000000 ^ 0x90000000) | (instr.wrapping_add(0x100000) & 0xe00000) == 0
 }
-unsafe fn arm64_code(
+/// `EN`: encode, that is, make the relative address absolute.
+#[inline(always)]
+fn add_pc<const EN: bool>(src: u32, pc: u32) -> u32 {
+    if EN {
+        src.wrapping_add(pc)
+    } else {
+        src.wrapping_sub(pc)
+    }
+}
+#[inline(always)]
+fn convert_bl<const EN: bool>(instr: u32, pc: u32) -> u32 {
+    // All 26 bits of the address are converted.
+    if instr >> 26 == 0x25 {
+        0x94000000 | add_pc::<EN>(instr, pc >> 2) & 0x03ffffff
+    } else {
+        instr
+    }
+}
+#[inline(always)]
+fn convert_adrp<const EN: bool>(instr: u32, pc: u32) -> u32 {
+    let src = instr >> 29 & 3 | instr >> 3 & 0x1ffffc;
+    let dest = add_pc::<EN>(src, pc >> 12);
+    if is_adrp(instr) {
+        instr & 0x9000001f
+            | (dest & 3) << 29
+            | (dest & 0x3fffc) << 3
+            | (dest & 0x20000).wrapping_neg() & 0xe00000
+    } else {
+        instr
+    }
+}
+#[inline(always)]
+fn arm64_words<const EN: bool>(now_pos: u32, buffer: &mut [u8]) -> size_t {
+    let done = convert_words_le(now_pos, buffer, convert_bl::<EN>);
+    // ADRP takes more work, so this looks first where one is.
+    let mut pc = now_pos;
+    for block in buffer.chunks_mut(64) {
+        let words = block.as_chunks::<4>().0;
+        let found = words.iter().fold(false, |found, word| {
+            found | is_adrp(u32::from_le_bytes(*word))
+        });
+        if found {
+            convert_words_le(pc, block, convert_adrp::<EN>);
+        }
+        pc = pc.wrapping_add(64);
+    }
+    done
+}
+word_filter!(arm64_code_impl, arm64_words);
+pub(super) unsafe fn arm64_code(
     _simple: *mut c_void,
     now_pos: u32,
     is_encoder: bool,

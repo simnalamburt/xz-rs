@@ -20,9 +20,11 @@ struct StaticAllocator(lzma_allocator);
 
 unsafe impl Sync for StaticAllocator {}
 
+/// Stands for a NULL allocator. It has no functions, so `custom` uses `malloc` and
+/// `calloc` themselves, and big zeroed arrays cost nothing until they are used.
 static C_ALLOCATOR: StaticAllocator = StaticAllocator(lzma_allocator {
-    alloc: Some(lzma_c_alloc),
-    free: Some(lzma_c_free),
+    alloc: None,
+    free: None,
     opaque: core::ptr::null_mut(),
 });
 
@@ -108,7 +110,11 @@ pub unsafe extern "C" fn lzma_c_free(_opaque: *mut c_void, ptr: *mut c_void) {
 }
 
 pub fn c_allocator() -> lzma_allocator {
-    C_ALLOCATOR.0
+    lzma_allocator {
+        alloc: Some(lzma_c_alloc),
+        free: Some(lzma_c_free),
+        opaque: core::ptr::null_mut(),
+    }
 }
 
 pub fn c_allocator_ptr() -> *const lzma_allocator {

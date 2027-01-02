@@ -1,3 +1,4 @@
+use crate::common::common::copy_bytes;
 use crate::common::filter_chain::CoderChain;
 use crate::lzma::lzma_decoder::lzma_lzma1_decoder;
 use crate::lzma::lzma2_decoder::lzma_lzma2_coder;
@@ -67,13 +68,41 @@ impl lzma_lz_decoder {
         in_size: size_t,
     ) -> lzma_ret {
         match *self {
-            Self::Lzma1(coder) => {
-                crate::lzma::lzma_decoder::lzma_decode(&mut *coder, dict, input, in_pos, in_size)
-            }
+            Self::Lzma1(coder) => crate::lzma::lzma_decoder::lzma_decode(
+                &mut *coder,
+                dict,
+                input,
+                in_pos,
+                in_size,
+                in_size,
+            ),
             Self::Lzma2(coder) => {
                 crate::lzma::lzma2_decoder::lzma2_decode(&mut *coder, dict, input, in_pos, in_size)
             }
             Self::Uninitialized => uninitialized(),
+        }
+    }
+
+    /// As [`code`](Self::code), for the LZMA1 decoder that LZMA2 owns. The input of
+    /// `in_readable` bytes doesn't end where the part for that decoder does.
+    pub(crate) unsafe fn code_lzma1_part(
+        &mut self,
+        dict: *mut lzma_dict,
+        input: *const u8,
+        in_pos: *mut size_t,
+        in_size: size_t,
+        in_readable: size_t,
+    ) -> lzma_ret {
+        match *self {
+            Self::Lzma1(coder) => crate::lzma::lzma_decoder::lzma_decode(
+                &mut *coder,
+                dict,
+                input,
+                in_pos,
+                in_size,
+                in_readable,
+            ),
+            _ => uninitialized(),
         }
     }
 
@@ -129,6 +158,7 @@ unsafe fn lz_decoder_reset(coder: *mut lzma_coder) {
     (*coder).dict.has_wrapped = false;
     (*coder).dict.need_reset = false;
 }
+#[inline(always)]
 unsafe fn decode_buffer(
     coder: *mut lzma_coder,
     input: *const u8,
@@ -168,13 +198,11 @@ unsafe fn decode_buffer(
             in_size,
         );
         let copy_size: size_t = (*coder).dict.pos.wrapping_sub(dict_start);
-        if copy_size > 0 {
-            core::ptr::copy_nonoverlapping(
-                (*coder).dict.buf.add(dict_start) as *const u8,
-                out.add(*out_pos) as *mut u8,
-                copy_size,
-            );
-        }
+        copy_bytes(
+            (*coder).dict.buf.add(dict_start),
+            out.add(*out_pos),
+            copy_size,
+        );
         *out_pos = (*out_pos).wrapping_add(copy_size);
         if (*coder).dict.need_reset {
             lz_decoder_reset(coder);
@@ -200,6 +228,23 @@ unsafe fn lz_decode(
     if coder.next.coder.is_none() {
         return decode_buffer(coder, input, in_pos, in_size, out, out_pos, out_size);
     }
+    lz_decode_filtered(
+        coder, allocator, input, in_pos, in_size, out, out_pos, out_size, action,
+    )
+}
+/// `lz_decode` when the input comes from another filter.
+#[inline(never)]
+unsafe fn lz_decode_filtered(
+    coder: &mut lzma_coder,
+    allocator: Allocator<'_>,
+    input: *const u8,
+    in_pos: *mut size_t,
+    in_size: size_t,
+    out: *mut u8,
+    out_pos: *mut size_t,
+    out_size: size_t,
+    action: lzma_action,
+) -> lzma_ret {
     while *out_pos < out_size {
         if !coder.next_finished && coder.temp.pos == coder.temp.size {
             coder.temp.pos = 0;

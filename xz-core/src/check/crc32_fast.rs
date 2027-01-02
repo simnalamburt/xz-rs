@@ -1,4 +1,9 @@
 use crate::types::*;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use crate::check::crc_x86_clmul::{crc32_clmul, is_arch_extension_supported, is_wide_supported};
 
 #[cfg(target_arch = "aarch64")]
 use core::arch::aarch64::{__crc32b, __crc32d, __crc32h, __crc32w};
@@ -531,52 +536,93 @@ unsafe fn lzma_crc32_loongarch(buf: &[u8], crc_unsigned: u32) -> u32 {
     !(crc as u32)
 }
 
-/// Slice-taking form. The length travels with the pointer, so it cannot
-/// disagree with the allocation the way a separate `size` argument can.
-pub fn crc32(buf: &[u8], crc: u32) -> u32 {
+/// The CRC32 function for this CPU, called through one indirect jump.
+///
+/// Detecting the CPU features again on every call is measurable when the
+/// buffer is only a few bytes long, so the first call stores its answer. The
+/// variable starts out pointing to [`crc32_dispatch`], as in crc32_fast.c.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+static CRC32_FUNC: AtomicPtr<()> = AtomicPtr::new(crc32_dispatch as *mut ());
+
+/// The calling convention doesn't let a panic out, which leaves nothing to do
+/// after the call and makes it a plain jump.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+type Crc32Func = unsafe extern "C" fn(*const u8, size_t, u32) -> u32;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+#[cold]
+unsafe extern "C" fn crc32_dispatch(buf: *const u8, size: size_t, crc: u32) -> u32 {
     #[cfg(target_arch = "aarch64")]
-    {
-        if std::arch::is_aarch64_feature_detected!("crc") {
-            // SAFETY: the CRC extension is what the detection above tests for,
-            // and the slice carries its own length.
-            return unsafe { lzma_crc32_arm64(buf, crc) };
-        }
-    }
-
-    // SAFETY: CRC32 instructions are part of the 64-bit LoongArch base ISA, so
-    // there is nothing to detect; the slice carries its own length.
-    #[cfg(target_arch = "loongarch64")]
-    return unsafe { lzma_crc32_loongarch(buf, crc) };
-
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        if crate::check::crc_x86_clmul::is_arch_extension_supported() {
-            // SAFETY: the CLMUL and SSSE3 extensions are what the detection
-            // above tests for, and the pointer and length come from one slice.
-            return unsafe {
-                crate::check::crc_x86_clmul::crc32_arch_optimized(buf.as_ptr(), buf.len(), crc)
-            };
-        }
-    }
-
-    #[cfg(not(target_arch = "loongarch64"))]
-    lzma_crc32_generic(buf, crc)
+    let func: Crc32Func = if std::arch::is_aarch64_feature_detected!("crc") {
+        crc32_arch
+    } else {
+        crc32_generic
+    };
+    #[cfg(not(target_arch = "aarch64"))]
+    let func: Crc32Func = if !is_arch_extension_supported() {
+        crc32_generic
+    } else if is_wide_supported() {
+        crc32_clmul::<true>
+    } else {
+        crc32_clmul::<false>
+    };
+    // Threads that get here at the same time store the same value.
+    CRC32_FUNC.store(func as *mut (), Relaxed);
+    func(buf, size, crc)
 }
 
-/// Pointer-and-length form, for the transpiled call sites that hold a C
-/// buffer-and-size pair. [`crc32`] is the form this crate offers outside it;
-/// the C ABI entry point lives in `xz-sys`.
-///
-/// TODO: remove once the coder `code` functions take their buffers as
-/// slices; every caller then has a slice and calls [`crc32`] directly.
+/// # Safety
+/// The CPU must have the CRC extension, and `buf` must be readable for `size`
+/// bytes, or `size` must be zero.
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "crc")]
+unsafe extern "C" fn crc32_arch(buf: *const u8, size: size_t, crc: u32) -> u32 {
+    lzma_crc32_arm64(crate::types::c_slice(buf, size), crc)
+}
+
+#[cfg(not(target_arch = "loongarch64"))]
+unsafe extern "C" fn crc32_generic(buf: *const u8, size: size_t, crc: u32) -> u32 {
+    lzma_crc32_generic(crate::types::c_slice(buf, size), crc)
+}
+
+/// Slice-taking form. The length travels with the pointer, so it cannot
+/// disagree with the allocation the way a separate `size` argument can.
+#[inline]
+pub fn crc32(buf: &[u8], crc: u32) -> u32 {
+    // SAFETY: the pointer and length come from one slice.
+    unsafe { lzma_crc32(buf.as_ptr(), buf.len(), crc) }
+}
+
+/// Pointer-and-length form, for the C ABI in `xz-sys` and the transpiled call
+/// sites that hold a C buffer-and-size pair. Use [`crc32`] where there is a
+/// slice.
 ///
 /// # Safety
 /// `buf` must be readable for `size` bytes, or `size` must be zero.
-pub(crate) unsafe fn lzma_crc32(buf: *const u8, size: size_t, crc: u32) -> u32 {
-    let buf = if size == 0 {
-        &[][..]
-    } else {
-        core::slice::from_raw_parts(buf, size)
-    };
-    crc32(buf, crc)
+#[inline]
+pub unsafe fn lzma_crc32(buf: *const u8, size: size_t, crc: u32) -> u32 {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        // SAFETY: only `crc32_dispatch` and the functions it picks for this
+        // CPU are ever stored, all of them of this type.
+        let func = core::mem::transmute::<*mut (), Crc32Func>(CRC32_FUNC.load(Relaxed));
+        func(buf, size, crc)
+    }
+
+    // CRC32 instructions are part of the 64-bit LoongArch base ISA, so
+    // there is nothing to detect.
+    #[cfg(target_arch = "loongarch64")]
+    {
+        lzma_crc32_loongarch(crate::types::c_slice(buf, size), crc)
+    }
+
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "loongarch64"
+    )))]
+    {
+        crc32_generic(buf, size, crc)
+    }
 }

@@ -1,4 +1,9 @@
 use crate::types::*;
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+use crate::check::crc_x86_clmul::{crc64_clmul, is_arch_extension_supported, is_wide_supported};
 pub static lzma_crc64_table: [[u64; 256]; 4] = [
     [
         0,
@@ -1091,32 +1096,56 @@ pub(crate) unsafe fn lzma_crc64_generic(mut buf: *const u8, mut size: size_t, mu
     }
     !crc
 }
-/// Slice-taking form. See [`crate::check::crc32_fast::crc32`].
-pub fn crc64(buf: &[u8], crc: u64) -> u64 {
-    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
-    {
-        if crate::check::crc_x86_clmul::is_arch_extension_supported() {
-            // SAFETY: the CLMUL and SSSE3 extensions are what the detection
-            // above tests for, and the pointer and length come from one slice.
-            return unsafe {
-                crate::check::crc_x86_clmul::crc64_arch_optimized(buf.as_ptr(), buf.len(), crc)
-            };
-        }
-    }
+/// The CRC64 function for this CPU. See
+/// [`CRC32_FUNC`](crate::check::crc32_fast) for why it is stored.
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+static CRC64_FUNC: AtomicPtr<()> = AtomicPtr::new(crc64_dispatch as *mut ());
 
-    // SAFETY: the pointer and length come from one slice.
-    unsafe { lzma_crc64_generic(buf.as_ptr(), buf.len(), crc) }
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+type Crc64Func = unsafe extern "C" fn(*const u8, size_t, u64) -> u64;
+
+#[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+#[cold]
+unsafe extern "C" fn crc64_dispatch(buf: *const u8, size: size_t, crc: u64) -> u64 {
+    let func: Crc64Func = if !is_arch_extension_supported() {
+        crc64_generic
+    } else if is_wide_supported() {
+        crc64_clmul::<true>
+    } else {
+        crc64_clmul::<false>
+    };
+    // Threads that get here at the same time store the same value.
+    CRC64_FUNC.store(func as *mut (), Relaxed);
+    func(buf, size, crc)
 }
 
-/// Pointer-and-length form, for the transpiled call sites that hold a C
-/// buffer-and-size pair. [`crc64`] is the form this crate offers outside it;
-/// the C ABI entry point lives in `xz-sys`.
-///
-/// TODO: remove once the coder `code` functions take their buffers as
-/// slices; every caller then has a slice and calls [`crc64`] directly.
+unsafe extern "C" fn crc64_generic(buf: *const u8, size: size_t, crc: u64) -> u64 {
+    lzma_crc64_generic(buf, size, crc)
+}
+
+/// Slice-taking form. See [`crate::check::crc32_fast::crc32`].
+#[inline]
+pub fn crc64(buf: &[u8], crc: u64) -> u64 {
+    // SAFETY: the pointer and length come from one slice.
+    unsafe { lzma_crc64(buf.as_ptr(), buf.len(), crc) }
+}
+
+/// Pointer-and-length form. See [`crate::check::crc32_fast::lzma_crc32`].
 ///
 /// # Safety
 /// `buf` must be readable for `size` bytes, or `size` must be zero.
-pub(crate) unsafe fn lzma_crc64(buf: *const u8, size: size_t, crc: u64) -> u64 {
-    crc64(crate::types::c_slice(buf, size), crc)
+#[inline]
+pub unsafe fn lzma_crc64(buf: *const u8, size: size_t, crc: u64) -> u64 {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        // SAFETY: only `crc64_dispatch` and the functions it picks for this
+        // CPU are ever stored, all of them of this type.
+        let func = core::mem::transmute::<*mut (), Crc64Func>(CRC64_FUNC.load(Relaxed));
+        func(buf, size, crc)
+    }
+
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        crc64_generic(buf, size, crc)
+    }
 }

@@ -20,6 +20,7 @@ fn stream_flags_decode(options: &mut lzma_stream_flags, input: &[u8; FLAGS]) -> 
     false
 }
 
+#[inline]
 pub fn lzma_stream_header_decode(options: &mut lzma_stream_flags, input: &[u8; SIZE]) -> lzma_ret {
     if *input.subarray::<0, HEADER_MAGIC_SIZE>() != lzma_header_magic {
         return LZMA_FORMAT_ERROR;
@@ -35,6 +36,7 @@ pub fn lzma_stream_header_decode(options: &mut lzma_stream_flags, input: &[u8; S
     LZMA_OK
 }
 
+#[inline]
 pub fn lzma_stream_footer_decode(options: &mut lzma_stream_flags, input: &[u8; SIZE]) -> lzma_ret {
     if *input.subarray::<{ FOOTER_FLAGS_OFFSET + FLAGS }, 2>() != lzma_footer_magic {
         return LZMA_FORMAT_ERROR;

@@ -1,23 +1,47 @@
 use crate::common::filter_chain::CoderChain;
 use crate::delta::delta_common::{DeltaCoder, delta_coder_end};
 use crate::types::*;
-fn decode_buffer(coder: &mut lzma_delta_coder, buffer: &mut [u8]) {
-    let distance: size_t = coder.distance;
-    let history = coder.history.as_mut_ptr();
-    let mut pos = coder.pos;
-    let mut i: usize = 0;
-    while i < buffer.len() {
-        let byte = buffer[i].wrapping_add(unsafe {
-            *history.add((distance.wrapping_add(pos as size_t) & 0xff) as usize)
-        });
-        buffer[i] = byte;
-        unsafe {
-            *history.add((pos & 0xff) as usize) = byte;
+/// Add to every byte the one `DISTANCE` before it. The first `DISTANCE` bytes are done.
+/// The last ones stay in registers, which is faster than to read them from `buffer`.
+fn add_earlier<const DISTANCE: usize>(buffer: &mut [u8]) {
+    let mut last = [0u8; DISTANCE];
+    let mut chunks = buffer.chunks_exact_mut(DISTANCE);
+    for chunk in &mut chunks {
+        for (last, byte) in last.iter_mut().zip(chunk) {
+            *last = last.wrapping_add(*byte);
+            *byte = *last;
         }
-        pos = pos.wrapping_sub(1);
-        i += 1;
     }
-    coder.pos = pos;
+    for (last, byte) in last.iter().zip(chunks.into_remainder()) {
+        *byte = byte.wrapping_add(*last);
+    }
+}
+pub(super) fn decode_buffer(coder: &mut lzma_delta_coder, buffer: &mut [u8]) {
+    let distance = coder.distance as usize;
+    if buffer.len() <= distance || (buffer.len() < 16 && distance > 1) {
+        for byte in buffer {
+            let before = coder.swap(|before| byte.wrapping_add(before));
+            *byte = byte.wrapping_add(before);
+        }
+        return;
+    }
+    for (i, byte) in buffer[..distance].iter_mut().enumerate() {
+        *byte = byte.wrapping_add(coder.earlier_byte(i));
+    }
+    match distance {
+        1 => add_earlier::<1>(buffer),
+        2 => add_earlier::<2>(buffer),
+        3 => add_earlier::<3>(buffer),
+        4 => add_earlier::<4>(buffer),
+        6 => add_earlier::<6>(buffer),
+        8 => add_earlier::<8>(buffer),
+        _ => {
+            for i in distance..buffer.len() {
+                buffer[i] = buffer[i].wrapping_add(buffer[i - distance]);
+            }
+        }
+    }
+    coder.remember(buffer);
 }
 unsafe fn delta_decode(
     coder: &mut lzma_delta_coder,

@@ -1,40 +1,26 @@
+use super::word_filter::{convert_words_be, word_filter};
 use crate::common::filter_chain::CoderChain;
 use crate::types::*;
-fn sparc_code_impl(now_pos: u32, is_encoder: bool, buffer: &mut [u8]) -> size_t {
-    let size = buffer.len() & !3;
-    let ptr = buffer.as_mut_ptr();
-    let mut i: size_t = 0;
-    while i < size {
-        let cur = unsafe { ptr.add(i) };
-        let b0 = unsafe { *cur };
-        let b1 = unsafe { *cur.add(1) };
-        if b0 == 0x40 && b1 & 0xc0 == 0 || b0 == 0x7f && b1 & 0xc0 == 0xc0 {
-            let mut src: u32 = unsafe {
-                (b0 as u32) << 24
-                    | (b1 as u32) << 16
-                    | (*cur.add(2) as u32) << 8
-                    | *cur.add(3) as u32
-            };
-            src <<= 2;
-            let dest = if is_encoder {
-                now_pos.wrapping_add(i as u32).wrapping_add(src)
-            } else {
-                src.wrapping_sub(now_pos.wrapping_add(i as u32))
-            };
-            let mut dest = dest >> 2;
-            dest =
-                0u32.wrapping_sub(dest >> 22 & 1) << 22 & 0x3fffffff | dest & 0x3fffff | 0x40000000;
-            unsafe {
-                *cur = (dest >> 24) as u8;
-                *cur.add(1) = (dest >> 16) as u8;
-                *cur.add(2) = (dest >> 8) as u8;
-                *cur.add(3) = dest as u8;
-            }
+/// `EN`: encode, that is, make the relative address absolute.
+#[inline(always)]
+fn sparc_words<const EN: bool>(now_pos: u32, buffer: &mut [u8]) -> size_t {
+    convert_words_be(now_pos, buffer, |instr, pc| {
+        let src = instr << 2;
+        let dest = if EN {
+            src.wrapping_add(pc)
+        } else {
+            src.wrapping_sub(pc)
+        } >> 2;
+        // CALL with an address of 23 bits, sign-extended to 30
+        let sign = (dest >> 22 & 1).wrapping_neg() << 22;
+        if instr & 0xffc00000 == 0x40000000 || instr & 0xffc00000 == 0x7fc00000 {
+            0x40000000 | sign & 0x3fffffff | dest & 0x3fffff
+        } else {
+            instr
         }
-        i += 4;
-    }
-    i
+    })
 }
+word_filter!(sparc_code_impl, sparc_words);
 unsafe fn sparc_code(
     _simple: *mut c_void,
     now_pos: u32,

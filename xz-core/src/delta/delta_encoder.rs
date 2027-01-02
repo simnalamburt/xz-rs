@@ -1,29 +1,53 @@
 use crate::common::filter_chain::{CoderChain, FilterChain};
 use crate::delta::delta_common::{DeltaCoder, delta_coder_end};
 use crate::types::*;
-fn copy_and_encode(coder: &mut lzma_delta_coder, input: &[u8], output: &mut [u8]) {
-    let distance: size_t = coder.distance;
+#[inline(always)]
+pub(super) fn copy_and_encode(coder: &mut lzma_delta_coder, input: &[u8], output: &mut [u8]) {
     debug_assert_eq!(input.len(), output.len());
-    let mut i: usize = 0;
-    while i < input.len() {
-        let tmp: u8 = coder.history[(distance.wrapping_add(coder.pos as size_t) & 0xff) as usize];
-        let byte = input[i];
-        coder.history[(coder.pos & 0xff) as usize] = byte;
-        coder.pos = coder.pos.wrapping_sub(1);
-        output[i] = byte.wrapping_sub(tmp);
-        i += 1;
+    let distance = coder.distance as usize;
+    if input.len() <= distance {
+        for (out, &byte) in output.iter_mut().zip(input) {
+            *out = byte.wrapping_sub(coder.swap(|_| byte));
+        }
+    } else {
+        copy_and_encode_long(coder, input, output);
     }
 }
-fn encode_in_place(coder: &mut lzma_delta_coder, buffer: &mut [u8]) {
-    let distance: size_t = coder.distance;
-    let mut i: usize = 0;
-    while i < buffer.len() {
-        let tmp: u8 = coder.history[(distance.wrapping_add(coder.pos as size_t) & 0xff) as usize];
-        let byte = buffer[i];
-        coder.history[(coder.pos & 0xff) as usize] = byte;
-        coder.pos = coder.pos.wrapping_sub(1);
-        buffer[i] = byte.wrapping_sub(tmp);
-        i += 1;
+/// `copy_and_encode` for more than `distance` bytes.
+#[inline(never)]
+fn copy_and_encode_long(coder: &mut lzma_delta_coder, input: &[u8], output: &mut [u8]) {
+    let distance = coder.distance as usize;
+    for (i, (out, byte)) in output.iter_mut().zip(&input[..distance]).enumerate() {
+        *out = byte.wrapping_sub(coder.earlier_byte(i));
+    }
+    for (out, (byte, before)) in output[distance..]
+        .iter_mut()
+        .zip(input[distance..].iter().zip(input))
+    {
+        *out = byte.wrapping_sub(*before);
+    }
+    coder.remember(input);
+}
+#[inline(always)]
+pub(super) fn encode_in_place(coder: &mut lzma_delta_coder, buffer: &mut [u8]) {
+    if buffer.len() <= coder.distance as usize {
+        for byte in buffer {
+            *byte = byte.wrapping_sub(coder.swap(|_| *byte));
+        }
+    } else {
+        encode_in_place_long(coder, buffer);
+    }
+}
+/// `encode_in_place` for more than `distance` bytes.
+#[inline(never)]
+fn encode_in_place_long(coder: &mut lzma_delta_coder, buffer: &mut [u8]) {
+    // In pieces, from a copy: the bytes that were there before are still needed.
+    const PIECE: usize = 256;
+    let mut copy = [0; PIECE];
+    for piece in buffer.chunks_mut(PIECE) {
+        let copy = &mut copy[..piece.len()];
+        copy.copy_from_slice(piece);
+        copy_and_encode(coder, copy, piece);
     }
 }
 unsafe fn delta_encode(

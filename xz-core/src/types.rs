@@ -622,16 +622,16 @@ pub unsafe fn mf_skip_raw(mf: *mut lzma_mf, amount: u32, skip: unsafe fn(*mut lz
 // 64-bit word compares.
 #[cfg(all(
     target_pointer_width = "64",
-    any(
-        target_arch = "x86_64",
-        target_arch = "aarch64",
-        target_arch = "powerpc64"
-    )
+    any(target_arch = "aarch64", target_arch = "powerpc64")
 ))]
 pub const LZMA_MEMCMPLEN_EXTRA: u32 = 8;
 
-// SSE2 128-bit compares. x86-64 uses the 64-bit word branch above instead,
-// like in C, so this is reached on 32-bit x86 and on x32.
+// A 64-bit word compare, then SSE2 128-bit ones.
+#[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
+pub const LZMA_MEMCMPLEN_EXTRA: u32 = 16;
+
+// SSE2 128-bit compares. x86-64 has its own branch above,
+// so this is reached on 32-bit x86 and on x32.
 #[cfg(all(
     any(
         target_arch = "x86",
@@ -686,7 +686,7 @@ pub unsafe fn lzma_memcmplen(buf1: *const u8, buf2: *const u8, mut len: u32, lim
         )
     ))]
     {
-        const _: () = assert!(LZMA_MEMCMPLEN_EXTRA == 8);
+        const _: () = assert!(LZMA_MEMCMPLEN_EXTRA >= 8);
         while len < limit {
             let lhs = core::ptr::read_unaligned(buf1.add(len as usize) as *const u64);
             let rhs = core::ptr::read_unaligned(buf2.add(len as usize) as *const u64);
@@ -707,12 +707,32 @@ pub unsafe fn lzma_memcmplen(buf1: *const u8, buf2: *const u8, mut len: u32, lim
                 return core::cmp::min(len + (bits >> 3), limit);
             }
             len += 8;
+
+            // Most matches end in the first word. The longer ones are often as long
+            // as `limit`, so here it pays to do more at a time.
+            #[cfg(target_arch = "x86_64")]
+            {
+                use core::arch::x86_64::{
+                    __m128i, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8,
+                };
+                const _: () = assert!(LZMA_MEMCMPLEN_EXTRA == 16);
+                while len < limit {
+                    let equal = _mm_movemask_epi8(_mm_cmpeq_epi8(
+                        _mm_loadu_si128(buf1.add(len as usize) as *const __m128i),
+                        _mm_loadu_si128(buf2.add(len as usize) as *const __m128i),
+                    )) as u32;
+                    if equal != 0xffff {
+                        return core::cmp::min(len + (!equal).trailing_zeros(), limit);
+                    }
+                    len += 16;
+                }
+            }
         }
         limit
     }
 
     // SSE2 version for 32-bit x86; on x86-64 the version above is used
-    // instead, like in C memcmplen.h.
+    // instead.
     #[cfg(all(
         any(
             target_arch = "x86",
@@ -872,12 +892,52 @@ pub unsafe fn is_lclppb_valid(options: *const lzma_options_lzma) -> bool {
 }
 #[inline]
 pub unsafe fn literal_init(probs: *mut probability, lc: u32, lp: u32) {
-    let coders: size_t = (LITERAL_CODER_SIZE << lc.wrapping_add(lp)) as size_t;
-    let mut i: size_t = 0;
-    while i < coders {
-        *probs.add(i) = (RC_BIT_MODEL_TOTAL >> 1) as probability;
-        i += 1;
+    probs_init(probs, (LITERAL_CODER_SIZE << (lc + lp)) as usize);
+}
+
+/// Set `count` probabilities to one half. For a very small input this is most of the
+/// work, so it is worth the check for AVX2.
+///
+/// # Safety
+/// `probs` must be valid for writes of `count` probabilities.
+pub(crate) unsafe fn probs_init(probs: *mut probability, count: usize) {
+    #[inline(always)]
+    unsafe fn fill(probs: *mut probability, count: usize) {
+        for i in 0..count {
+            *probs.add(i) = (RC_BIT_MODEL_TOTAL >> 1) as probability;
+        }
     }
+
+    #[cfg(target_arch = "x86_64")]
+    {
+        const VECTOR: usize = 32 / core::mem::size_of::<probability>();
+        #[target_feature(enable = "avx2")]
+        unsafe fn fill_avx2(probs: *mut probability, count: usize) {
+            use core::arch::x86_64::{
+                __m256i, _mm256_set1_epi16, _mm256_store_si256, _mm256_storeu_si256,
+            };
+            let half = _mm256_set1_epi16((RC_BIT_MODEL_TOTAL >> 1) as i16);
+            let end = probs.add(count);
+            // The first and the last vector may overlap the ones in between, which are
+            // aligned. Memory from malloc isn't, and every second store would be to
+            // two cache lines.
+            _mm256_storeu_si256(probs.cast(), half);
+            let mut next = probs
+                .cast::<u8>()
+                .add(32 - probs.addr() % 32)
+                .cast::<__m256i>();
+            let last = end.sub(VECTOR).cast::<__m256i>();
+            while next < last {
+                _mm256_store_si256(next, half);
+                next = next.add(1);
+            }
+            _mm256_storeu_si256(last, half);
+        }
+        if count >= VECTOR && std::arch::is_x86_feature_detected!("avx2") {
+            return fill_avx2(probs, count);
+        }
+    }
+    fill(probs, count)
 }
 pub fn is_backward_size_valid(options: &lzma_stream_flags) -> bool {
     options.backward_size >= LZMA_BACKWARD_SIZE_MIN as lzma_vli
@@ -1160,11 +1220,30 @@ pub unsafe fn memchr(s: *const c_void, c: c_int, n: size_t) -> *mut c_void {
 
 #[cfg(test)]
 mod tests {
-    use super::{SIZE_MAX, UINTPTR_MAX, size_t, uintptr_t};
+    use super::{SIZE_MAX, UINTPTR_MAX, probability, probs_init, size_t, uintptr_t};
 
     #[test]
     fn c_size_bounds_use_pointer_width_types() {
         assert_eq!(SIZE_MAX, size_t::MAX);
         assert_eq!(UINTPTR_MAX, uintptr_t::MAX);
+    }
+
+    #[test]
+    fn probs_init_writes_exactly_what_it_is_told_to() {
+        // Lengths below and above one AVX2 vector, at every alignment.
+        for count in 0..70 {
+            for start in 0..16 {
+                let mut probs: [probability; 100] = [7; 100];
+                unsafe { probs_init(probs.as_mut_ptr().add(start), count) };
+                for (i, &prob) in probs.iter().enumerate() {
+                    let expected = if (start..start + count).contains(&i) {
+                        1024
+                    } else {
+                        7
+                    };
+                    assert_eq!(prob, expected, "count={count} start={start} i={i}");
+                }
+            }
+        }
     }
 }
